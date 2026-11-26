@@ -118,6 +118,11 @@ esac
 CLASSPATH=$APP_HOME/gradle/wrapper/gradle-wrapper.jar
 
 
+# Fallback if environment JAVA_HOME is invalid
+if [ ! -d "$JAVA_HOME" ] && [ -d "/opt/homebrew/opt/openjdk@17" ]; then
+    JAVA_HOME="/opt/homebrew/opt/openjdk@17"
+fi
+
 # Determine the Java command to use to start the JVM.
 if [ -n "$JAVA_HOME" ] ; then
     if [ -x "$JAVA_HOME/jre/sh/java" ] ; then

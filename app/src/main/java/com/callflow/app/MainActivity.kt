@@ -41,6 +41,9 @@ class MainActivity : ComponentActivity() {
     private var callLogReconciliation: Job? = null
     private var callTrackingDisclosureAccepted by mutableStateOf(false)
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (com.callflow.app.data.session.ThemePreferences(this).currentMode == com.callflow.app.data.session.ThemeMode.LIGHT) {
+            setTheme(com.callflow.app.R.style.Theme_CallFlow_Light)
+        }
         super.onCreate(savedInstanceState)
         callTrackingDisclosureAccepted = getSharedPreferences("callflow_privacy", MODE_PRIVATE).getBoolean("call_tracking_disclosure_v1", false)
         dialNumber = intent.takeIf { it.action == Intent.ACTION_DIAL }?.data?.schemeSpecificPart.orEmpty().takeIf(String::isNotEmpty)

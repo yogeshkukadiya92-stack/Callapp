@@ -50,6 +50,22 @@ class CallAnalysisCalculatorTest {
         assertEquals(2, result.peakHourCalls)
     }
 
+    @Test fun `open calls negative durations and peak ties remain correct`() {
+        val nine = Instant.parse("2026-08-21T09:00:00Z")
+        val eleven = nine.plusSeconds(7200)
+        val calls = listOf(
+            call("open", nine, null, phone = "", startedAt = nine),
+            call("negative", eleven, eleven.minusSeconds(1), startedAt = eleven),
+        )
+        val result = CallAnalysisCalculator.calculate(calls, ZoneOffset.UTC)
+        assertEquals(2, result.connectedCalls)
+        assertEquals(0L, result.averageTalkTimeSeconds)
+        assertEquals(0L, result.longestTalkTimeSeconds)
+        assertEquals(1, result.uniqueNumbers)
+        assertEquals(9, result.peakHour)
+        assertEquals(1, result.peakHourCalls)
+    }
+
     private fun call(id: String, answeredAt: Instant?, endedAt: Instant?, direction: CallDirection = CallDirection.OUTGOING, phone: String = "+910000000000", startedAt: Instant = Instant.parse("2026-08-21T09:59:50Z")) = CallRecord(
         id = id,
         leadId = null,

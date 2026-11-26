@@ -25,14 +25,21 @@ class SyncWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted parameters: WorkerParameters,
     private val repository: SyncRepository,
+    private val serverBackup: com.callflow.app.data.backup.ServerBackupRepository,
     private val callLogImporter: CallLogImporter,
     private val followUpNotifications: FollowUpNotificationManager,
 ) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val syncResult = runCatching {
+            serverBackup.sync()
             callLogImporter.importNewCalls()
-            repository.syncPending().getOrThrow()
-            followUpNotifications.notifyDue()
+            val crmResult = repository.syncPending()
+            // Imported calls and unassigned notes/reminders must reach backup even
+            // when the CRM rejects an unrelated outbox event.
+            serverBackup.sync().getOrThrow()
+            crmResult.getOrThrow()
+            // Only (re)arm per-follow-up timers; never re-alert every overdue item on each sync.
+            followUpNotifications.reschedulePending()
         }
         return syncResult.fold(
             onSuccess = { Result.success() },
@@ -50,12 +57,7 @@ class SyncWorker @AssistedInject constructor(
             WorkManager.getInstance(context).enqueueUniqueWork("callflow-immediate-sync", ExistingWorkPolicy.REPLACE, request)
         }
 
-        fun syncAfterLogin(context: Context) {
-            val request = OneTimeWorkRequestBuilder<SyncWorker>()
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                .build()
-            WorkManager.getInstance(context).enqueueUniqueWork("callflow-login-sync", ExistingWorkPolicy.REPLACE, request)
-        }
+        fun syncAfterLogin(context: Context) = ForegroundCrmSyncWorker.enqueue(context)
 
         fun schedule(context: Context) {
             val request = PeriodicWorkRequestBuilder<SyncWorker>(15, TimeUnit.MINUTES)

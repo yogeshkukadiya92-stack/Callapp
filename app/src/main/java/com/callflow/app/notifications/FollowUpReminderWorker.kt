@@ -13,6 +13,6 @@ class FollowUpReminderWorker @AssistedInject constructor(
     @Assisted parameters: WorkerParameters,
     private val notifications: FollowUpNotificationManager,
 ) : CoroutineWorker(context, parameters) {
-    override suspend fun doWork(): Result = runCatching { notifications.notifyDue() }
+    override suspend fun doWork(): Result = runCatching { inputData.getString("followUpId")?.let { notifications.notifyFollowUp(it) } }
         .fold(onSuccess = { Result.success() }, onFailure = { Result.retry() })
 }

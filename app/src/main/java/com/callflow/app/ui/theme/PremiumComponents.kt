@@ -33,7 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 val PremiumShape = RoundedCornerShape(16.dp)
-val PremiumBorderStroke = BorderStroke(1.dp, Color(0xFF242E40))
+val PremiumBorderStroke: BorderStroke @Composable get() = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
 
 @Composable
 fun PremiumCard(
@@ -87,6 +87,7 @@ fun KpiCard(label: String, value: String, accent: Color, modifier: Modifier = Mo
 
 @Composable
 fun ActivityChart(values: List<Float>, modifier: Modifier = Modifier, labels: List<String> = listOf("M", "T", "W", "T", "F", "S", "S"), chartHeight: androidx.compose.ui.unit.Dp = 140.dp) {
+    val chartColor = Indigo
     val safe = values.ifEmpty { listOf(0f) }
     Column(modifier) {
         Canvas(Modifier.fillMaxWidth().height(chartHeight)) {
@@ -102,7 +103,7 @@ fun ActivityChart(values: List<Float>, modifier: Modifier = Modifier, labels: Li
             drawPath(
                 area,
                 brush = Brush.verticalGradient(
-                    colors = listOf(Indigo.copy(alpha = 0.28f), Color.Transparent),
+                    colors = listOf(chartColor.copy(alpha = 0.28f), Color.Transparent),
                     startY = 0f,
                     endY = size.height
                 )
@@ -111,10 +112,10 @@ fun ActivityChart(values: List<Float>, modifier: Modifier = Modifier, labels: Li
                 moveTo(points.first().x, points.first().y)
                 points.drop(1).forEach { lineTo(it.x, it.y) }
             }
-            drawPath(line, Indigo, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
+            drawPath(line, chartColor, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
             points.forEach {
-                drawCircle(Indigo.copy(alpha = 0.35f), 7.dp.toPx(), it)
-                drawCircle(Indigo, 4.dp.toPx(), it)
+                drawCircle(chartColor.copy(alpha = 0.35f), 7.dp.toPx(), it)
+                drawCircle(chartColor, 4.dp.toPx(), it)
                 drawCircle(Color.White, 2.dp.toPx(), it)
             }
         }
@@ -127,9 +128,11 @@ fun ActivityChart(values: List<Float>, modifier: Modifier = Modifier, labels: Li
 
 @Composable
 fun DonutChart(percent: Int, modifier: Modifier = Modifier) = Box(modifier, contentAlignment = Alignment.Center) {
+    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+    val progressColor = Emerald
     Canvas(Modifier.matchParentSize()) {
-        drawArc(Color(0xFF1E2536), -90f, 360f, false, style = Stroke(12.dp.toPx(), cap = StrokeCap.Round))
-        drawArc(Emerald, -90f, 360f * percent.coerceIn(0, 100) / 100f, false, style = Stroke(12.dp.toPx(), cap = StrokeCap.Round))
+        drawArc(trackColor, -90f, 360f, false, style = Stroke(12.dp.toPx(), cap = StrokeCap.Round))
+        drawArc(progressColor, -90f, 360f * percent.coerceIn(0, 100) / 100f, false, style = Stroke(12.dp.toPx(), cap = StrokeCap.Round))
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text("$percent%", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
@@ -138,7 +141,9 @@ fun DonutChart(percent: Int, modifier: Modifier = Modifier) = Box(modifier, cont
 }
 
 @Composable
-fun BarChart(values: List<Float>, modifier: Modifier = Modifier) = Canvas(modifier) {
+fun BarChart(values: List<Float>, modifier: Modifier = Modifier) {
+    val chartColor = Indigo
+    Canvas(modifier) {
     val max = values.maxOrNull()?.coerceAtLeast(1f) ?: 1f
     val peak = values.indices.maxByOrNull { values[it] }
     val slot = size.width / values.size.coerceAtLeast(1)
@@ -147,11 +152,11 @@ fun BarChart(values: List<Float>, modifier: Modifier = Modifier) = Canvas(modifi
         val isPeak = index == peak && value > 0
         drawRoundRect(
             brush = if (isPeak) Brush.verticalGradient(
-                listOf(Indigo, Indigo.copy(alpha = 0.7f)),
+                listOf(chartColor, chartColor.copy(alpha = 0.7f)),
                 startY = size.height - barHeight,
                 endY = size.height
             ) else Brush.verticalGradient(
-                listOf(Indigo.copy(alpha = 0.35f), Indigo.copy(alpha = 0.15f)),
+                listOf(chartColor.copy(alpha = 0.35f), chartColor.copy(alpha = 0.15f)),
                 startY = size.height - barHeight,
                 endY = size.height
             ),
@@ -160,4 +165,6 @@ fun BarChart(values: List<Float>, modifier: Modifier = Modifier) = Canvas(modifi
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(7.dp.toPx(), 7.dp.toPx()),
         )
     }
+}
+
 }

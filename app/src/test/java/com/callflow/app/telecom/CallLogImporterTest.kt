@@ -32,11 +32,12 @@ class CallLogImporterTest {
         val provider = object : ContentProvider() {
             override fun onCreate() = true
             override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, sort: String?): Cursor {
+                assertNotEquals("Call log reads must not block screen input", android.os.Looper.getMainLooper(), android.os.Looper.myLooper())
                 val since = args?.first()?.toLong() ?: 0
                 return MatrixCursor(projection).apply {
                     for (index in 1..301) {
                         val date = 1_000_000L + (index / 2) * 1000L
-                        if (date >= since) addRow(arrayOf(index.toLong(), "2025550100", CallLog.Calls.OUTGOING_TYPE, date, 12L, null, null))
+                        if (date >= since) addRow(arrayOf(index.toLong(), "2025550100", CallLog.Calls.OUTGOING_TYPE, date, 12L, null, null, null))
                     }
                 }
             }
@@ -50,7 +51,10 @@ class CallLogImporterTest {
         try {
             val cursor = CallLogCursorStore(context)
             cursor.updateLastImportedAt(0)
-            val importer = CallLogImporter(context, db.dao(), CountryAwarePhoneNumberNormalizer(), cursor, PostCallCoordinator(context), db)
+            val normalizer = CountryAwarePhoneNumberNormalizer()
+            val contacts = com.callflow.app.core.contacts.DeviceContactResolver(context)
+            val simStore = com.callflow.app.data.session.SimPreferenceStore(context)
+            val importer = CallLogImporter(context, db.dao(), normalizer, cursor, PostCallCoordinator(context), db, contacts, simStore)
             importer.importNewCalls(250)
             importer.importNewCalls(250)
             assertEquals(301, db.dao().observeRecentCalls(1000).first().size)
@@ -59,18 +63,18 @@ class CallLogImporterTest {
         } finally { db.close() }
     }
 
-    @Test fun specificSimSyncFiltersOutCallsFromOtherSim() = runTest {
+    @Test fun newestCallsAppearImmediatelyWhileOldHistoryRemainsRecoverable() = runTest {
         val context = ApplicationProvider.getApplicationContext<Application>()
-        shadowOf(context).grantPermissions(Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_PHONE_STATE)
+        shadowOf(context).grantPermissions(Manifest.permission.READ_CALL_LOG)
         val provider = object : ContentProvider() {
             override fun onCreate() = true
             override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, sort: String?): Cursor {
                 val since = args?.first()?.toLong() ?: 0
+                val ids = if (sort?.contains("DESC") == true) (25 downTo 1).toList() else (1..25).toList()
                 return MatrixCursor(projection).apply {
-                    // Call 1 on SIM 1 (phoneAccountId = "0" -> slot 1)
-                    addRow(arrayOf(1L, "9876543210", CallLog.Calls.OUTGOING_TYPE, 1_000_000L, 20L, "0", null))
-                    // Call 2 on SIM 2 (phoneAccountId = "1" -> slot 2)
-                    addRow(arrayOf(2L, "9876543211", CallLog.Calls.OUTGOING_TYPE, 1_005_000L, 25L, "1", null))
+                    ids.filter { it * 1000L >= since }.forEach { id ->
+                        addRow(arrayOf(id.toLong(), "2025550100", CallLog.Calls.OUTGOING_TYPE, id * 1000L, 12L, null, null, null))
+                    }
                 }
             }
             override fun getType(uri: Uri): String? = null
@@ -84,10 +88,51 @@ class CallLogImporterTest {
             val cursor = CallLogCursorStore(context)
             cursor.updateLastImportedAt(0)
             val simStore = com.callflow.app.data.session.SimPreferenceStore(context)
+            simStore.setSimSyncSlot(0)
+            val importer = CallLogImporter(context, db.dao(), CountryAwarePhoneNumberNormalizer(), cursor, PostCallCoordinator(context), db,
+                com.callflow.app.core.contacts.DeviceContactResolver(context), simStore)
+            assertEquals(10, importer.importNewCalls(5))
+            val first = db.dao().observeRecentCalls(100).first()
+            assertEquals(25_000L, first.maxOf { it.startedAt })
+            assertEquals(1_000L, first.minOf { it.startedAt })
+            assertEquals("The recent batch must not skip the middle history", 5_000L, cursor.lastImportedAt())
+            repeat(8) { importer.importNewCalls(5) }
+            assertEquals(25, db.dao().observeRecentCalls(100).first().size)
+            assertEquals(0, importer.importNewCalls(5))
+        } finally { db.close() }
+    }
+
+    @Test fun specificSimSyncFiltersOutCallsFromOtherSim() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(context).grantPermissions(Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_PHONE_STATE)
+        val provider = object : ContentProvider() {
+            override fun onCreate() = true
+            override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, sort: String?): Cursor {
+                val since = args?.first()?.toLong() ?: 0
+                return MatrixCursor(projection).apply {
+                    // Call 1 on SIM 1 (phoneAccountId = "0" -> slot 1)
+                    addRow(arrayOf(1L, "9876543210", CallLog.Calls.OUTGOING_TYPE, 1_000_000L, 20L, "0", null, null))
+                    // Call 2 on SIM 2 (phoneAccountId = "1" -> slot 2)
+                    addRow(arrayOf(2L, "9876543211", CallLog.Calls.OUTGOING_TYPE, 1_005_000L, 25L, "1", null, null))
+                }
+            }
+            override fun getType(uri: Uri): String? = null
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+            override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = 0
+            override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<out String>?) = 0
+        }
+        ShadowContentResolver.registerProviderInternal(CallLog.AUTHORITY, provider)
+        val db = Room.inMemoryDatabaseBuilder(context, CallFlowDatabase::class.java).allowMainThreadQueries().build()
+        try {
+            val cursor = CallLogCursorStore(context)
+            cursor.updateLastImportedAt(0)
+            val normalizer = CountryAwarePhoneNumberNormalizer()
+            val contacts = com.callflow.app.core.contacts.DeviceContactResolver(context)
+            val simStore = com.callflow.app.data.session.SimPreferenceStore(context)
             // Configure to only sync SIM 1
             simStore.setSimSyncSlot(1)
 
-            val importer = CallLogImporter(context, db.dao(), CountryAwarePhoneNumberNormalizer(), cursor, PostCallCoordinator(context), db, simStore)
+            val importer = CallLogImporter(context, db.dao(), normalizer, cursor, PostCallCoordinator(context), db, contacts, simStore)
             importer.importNewCalls(10)
 
             val importedCalls = db.dao().observeRecentCalls(10).first()

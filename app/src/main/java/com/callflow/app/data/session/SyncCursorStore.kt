@@ -16,5 +16,8 @@ class SyncCursorStore @Inject constructor(@ApplicationContext private val contex
     suspend fun current(): String? = context.syncDataStore.data.first()[CURSOR]
     suspend fun update(value: String) { context.syncDataStore.edit { it[CURSOR] = value } }
     suspend fun clear() { context.syncDataStore.edit { it.remove(CURSOR) } }
-    companion object { private val CURSOR = stringPreferencesKey("delta_cursor") }
+    companion object {
+        // Replay server history once on upgrade to recover newly linked imported calls.
+        private val CURSOR = stringPreferencesKey("delta_cursor_with_imported_call_links")
+    }
 }

@@ -13,6 +13,8 @@ data class CallerIdentity(
     val phoneNumber: String,
     val isLead: Boolean = false,
     val isContact: Boolean = false,
+    val leadId: String? = null,
+    val subtitle: String? = null,
 ) {
     val displayHeader: String get() = name?.takeIf(String::isNotBlank) ?: phoneNumber.ifBlank { "Calling…" }
 }
@@ -31,10 +33,11 @@ class CallerIdentityResolver @Inject constructor(
         val normalized = normalizer.normalize(trimmed) ?: trimmed.filter(Char::isDigit)
 
         // 1. Priority 1: Check CRM Leads
-        val leadName = dao.findByPhone(normalized).firstOrNull()?.name
-            ?: dao.findByPhone(trimmed).firstOrNull()?.name
-        if (!leadName.isNullOrBlank()) {
-            return CallerIdentity(name = leadName, phoneNumber = trimmed, isLead = true)
+        val lead = dao.findByPhone(normalized).firstOrNull()
+            ?: dao.findByPhone(trimmed).firstOrNull()
+        if (lead != null && lead.name.isNotBlank()) {
+            val sub = listOfNotNull(lead.company?.takeIf(String::isNotBlank), lead.city?.takeIf(String::isNotBlank)).joinToString(" · ").ifBlank { "CRM Lead" }
+            return CallerIdentity(name = lead.name, phoneNumber = trimmed, isLead = true, leadId = lead.id, subtitle = sub)
         }
 
         // 2. Priority 2: Check device Contacts
@@ -43,10 +46,10 @@ class CallerIdentityResolver @Inject constructor(
                 ?: (if (normalized.isNotBlank() && normalized != trimmed) contacts.resolveContactName(normalized) else null)
         }
         if (!contactName.isNullOrBlank()) {
-            return CallerIdentity(name = contactName, phoneNumber = trimmed, isContact = true)
+            return CallerIdentity(name = contactName, phoneNumber = trimmed, isContact = true, subtitle = "Saved Contact")
         }
 
         // 3. Priority 3: Fallback to normal phone number
-        return CallerIdentity(name = null, phoneNumber = trimmed)
+        return CallerIdentity(name = null, phoneNumber = trimmed, subtitle = "Phone Number")
     }
 }

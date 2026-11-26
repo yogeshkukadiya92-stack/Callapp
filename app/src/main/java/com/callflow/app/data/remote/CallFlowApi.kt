@@ -8,6 +8,12 @@ import retrofit2.http.Query
 import retrofit2.http.Header
 
 @JsonClass(generateAdapter = true)
+data class SignupResponse(val created: Boolean = false, val confirmationRequired: Boolean = false)
+
+@JsonClass(generateAdapter = true)
+data class SignupRequest(val name: String, val workspaceName: String, val email: String, val password: String)
+
+@JsonClass(generateAdapter = true)
 data class LoginRequest(
     val identity: String,
     val password: String? = null,
@@ -133,6 +139,17 @@ data class DeltaSyncResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class WorkshopAttendanceRecordDto(val leadId: String, val leadName: String, val mobile: String, val registrationId: String = "", val sessionId: String, val sessionTitle: String, val sessionDate: String = "", val workshopTitle: String, val introduction: Boolean = false, val status: String = "not_marked", val registered: Boolean = false, val assignedSalesPersonId: String = "", val assignedTo: String = "", val updatedAt: String = "")
+@JsonClass(generateAdapter = true)
+data class WorkshopAttendanceSessionDto(val id: String, val title: String, val workshopTitle: String, val sessionDate: String = "", val introduction: Boolean = false)
+@JsonClass(generateAdapter = true)
+data class WorkshopSalesPersonDto(val id: String, val name: String)
+@JsonClass(generateAdapter = true)
+data class WorkshopAttendanceResponse(val records: List<WorkshopAttendanceRecordDto> = emptyList(), val sessions: List<WorkshopAttendanceSessionDto> = emptyList(), val salesPeople: List<WorkshopSalesPersonDto> = emptyList())
+@JsonClass(generateAdapter = true)
+data class WorkshopAttendanceRequest(val action: String, val leadId: String, val sessionId: String, val status: String? = null, val salesPersonId: String? = null)
+
+@JsonClass(generateAdapter = true)
 data class IntroductionInvitationDto(val registrationId: String, val leadId: String, val sessionId: String, val sessionTitle: String, val sessionDate: String, val workshopTitle: String, val status: String = "pending")
 @JsonClass(generateAdapter = true)
 data class IntroductionInvitationsResponse(val invitations: List<IntroductionInvitationDto> = emptyList(), val statusOptions: List<IntroductionStatusDto> = defaultIntroductionStatuses())
@@ -146,7 +163,21 @@ fun defaultIntroductionStatuses() = listOf(
 @JsonClass(generateAdapter = true)
 data class IntroductionConfirmationRequest(val leadId: String, val registrationId: String, val status: String)
 
+@JsonClass(generateAdapter = true)
+data class BackupRecordDto(val table: String, val id: String, val updatedAt: Long, val row: Map<String, Any?>)
+@JsonClass(generateAdapter = true)
+data class BackupReadResponse(val schemaVersion: Int, val records: List<BackupRecordDto>, val cursor: String, val hasMore: Boolean)
+@JsonClass(generateAdapter = true)
+data class BackupWriteRequest(val schemaVersion: Int, val records: List<BackupRecordDto>)
+@JsonClass(generateAdapter = true)
+data class BackupWriteResponse(val accepted: List<String>, val savedAt: String)
+
 interface CallFlowApi {
+    @POST("auth/signup") suspend fun signup(@Body request: SignupRequest): SignupResponse
+    @GET("backup") suspend fun readAccountBackup(@Header("Authorization") authorization: String, @Header("X-CallFlow-Backup-Account") account: String, @Query("cursor") cursor: String): BackupReadResponse
+    @POST("backup") suspend fun writeAccountBackup(@Header("Authorization") authorization: String, @Header("X-CallFlow-Backup-Account") account: String, @Body request: BackupWriteRequest): BackupWriteResponse
+    @GET("workshop-attendance") suspend fun workshopAttendance(): WorkshopAttendanceResponse
+    @POST("workshop-attendance") suspend fun updateWorkshopAttendance(@Body request: WorkshopAttendanceRequest): WorkshopAttendanceResponse
     @GET("introduction-sessions") suspend fun introductionInvitations(): IntroductionInvitationsResponse
     @POST("introduction-sessions") suspend fun confirmIntroduction(@Body request: IntroductionConfirmationRequest): IntroductionInvitationsResponse
     @POST("auth/login") suspend fun login(@Body request: LoginRequest): TokenResponse

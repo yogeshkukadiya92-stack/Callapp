@@ -7,13 +7,19 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [LeadEntity::class, CallEntity::class, CallEventEntity::class, NoteEntity::class, FollowUpEntity::class, SyncEventEntity::class, AppConfigurationEntity::class, LeadStageEntity::class, DispositionEntity::class, CallDispositionEntity::class, SyncConflictEntity::class],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class CallFlowDatabase : RoomDatabase() {
     abstract fun dao(): CallFlowDao
 
     companion object {
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_notes_callId_createdAt ON notes (callId, createdAt)")
+            }
+        }
+
         val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE notes_new (id TEXT NOT NULL PRIMARY KEY, leadId TEXT, callId TEXT, body TEXT NOT NULL, createdAt INTEGER NOT NULL, createdBy TEXT NOT NULL, deviceId TEXT NOT NULL, syncStatus TEXT NOT NULL)")

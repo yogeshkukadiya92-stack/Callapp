@@ -199,6 +199,7 @@ data class DispositionUiState(
     val meetingLink: String = "",
     val addToCalendar: Boolean = true,
     val noteTemplates: List<String> = defaultNoteTemplates,
+    val fieldValues: Map<String, String> = emptyMap(),
     val saving: Boolean = false,
     val error: String? = null,
 )
@@ -227,6 +228,7 @@ class DispositionViewModel @Inject constructor(
     }
     fun select(value: DispositionOption) { mutable.value = mutable.value.copy(selected = value, error = null) }
     fun note(value: String) { if (value.length <= 500) mutable.value = mutable.value.copy(note = value, error = null) }
+    fun fieldValue(field: String, value: String) { if (value.length <= 120) mutable.value = mutable.value.copy(fieldValues = mutable.value.fieldValues + (field to value), error = null) }
     fun addSuggestion(value: String) { note(listOf(state.value.note, value).filter { it.isNotBlank() }.joinToString(" · ")) }
     fun meetingLink(value: String) { if (value.length <= 300) mutable.value = mutable.value.copy(meetingLink = value, error = null) }
     fun addToCalendar(value: Boolean) { mutable.value = mutable.value.copy(addToCalendar = value) }
@@ -242,9 +244,12 @@ class DispositionViewModel @Inject constructor(
         val selected = current.selected ?: return mutable.updateError("Choose a call result")
         val meetingLink = current.meetingLink.trim()
         if (meetingLink.isNotEmpty() && !meetingLink.isSupportedMeetingLink()) return mutable.updateError("Enter a valid Google Meet or Zoom https link")
+        val fullNote = com.callflow.app.data.session.combineNoteWithFields(current.note, current.fieldValues)
+        if (fullNote.length > 500) return mutable.updateError("Note and details together must be 500 characters or less")
+        if (selected.requiresNote && fullNote.isBlank()) return mutable.updateError("A note is required for this result")
         mutable.value = current.copy(saving = true, error = null)
         viewModelScope.launch {
-            calls.saveDisposition(DispositionInput(callId, leadId, selected, current.note, current.followUpAt, meetingLink.ifBlank { null })).fold(
+            calls.saveDisposition(DispositionInput(callId, leadId, selected, fullNote, current.followUpAt, meetingLink.ifBlank { null })).fold(
                 onSuccess = { postCall.complete(callId); onSaved() },
                 onFailure = { mutable.updateError(it.message ?: "Could not save the result") },
             )

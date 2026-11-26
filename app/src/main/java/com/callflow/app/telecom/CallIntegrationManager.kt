@@ -10,6 +10,9 @@ import android.telecom.TelecomManager
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import com.callflow.app.core.model.Outcome
 import com.callflow.app.core.model.AppError
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -25,7 +28,11 @@ interface CallIntegrationManager {
     fun initiateCall(phoneNumber: String, accountId: String? = null): Outcome<Unit>
 }
 
-class SafeDialerCallIntegrationManager @Inject constructor(@ApplicationContext private val context: Context) : CallIntegrationManager {
+class SafeDialerCallIntegrationManager @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val identityResolver: CallerIdentityResolver,
+    private val notifications: CallNotificationManager,
+) : CallIntegrationManager {
     override fun state(): CallIntegrationState = CallIntegrationState.Ready
     override fun roleRequestIntent(): Intent? = null
     override fun callingAccounts(): List<CallingAccount> = runCatching {
@@ -61,28 +68,37 @@ class SafeDialerCallIntegrationManager @Inject constructor(@ApplicationContext p
     }.getOrDefault(emptyList())
 
     override fun initiateCall(phoneNumber: String, accountId: String?): Outcome<Unit> {
-        val uri = Uri.parse("tel:${Uri.encode(phoneNumber)}")
+        val number = phoneNumber.filter { it.isDigit() || it == '+' }
+        if (number.count(Char::isDigit) < 7) return Outcome.Failure(AppError.Unknown(IllegalArgumentException("Invalid phone number")))
+        val uri = Uri.fromParts("tel", number, null)
         return try {
-            val intent = if (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
-                Intent(Intent.ACTION_CALL, uri).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    if (!accountId.isNullOrBlank()) {
-                        val telecom = context.getSystemService(TelecomManager::class.java)
-                        telecom?.callCapablePhoneAccounts?.firstOrNull { it.id == accountId }?.let { handle ->
-                            putExtra(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
-                        }
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) {
+                val telecom = checkNotNull(context.getSystemService(TelecomManager::class.java))
+                val extras = Bundle()
+                if (!accountId.isNullOrBlank()) {
+                    val handle = telecom.callCapablePhoneAccounts.firstOrNull { it.id == accountId }
+                        ?: return Outcome.Failure(AppError.Unknown(IllegalStateException("Selected SIM is unavailable")))
+                    extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
+                }
+                // Send directly to Android Telecom instead of relying on an
+                // OEM activity to route ACTION_CALL to the phone service.
+                ActiveCallTracker.setOutgoing(number)
+                telecom.placeCall(uri, extras)
+                CoroutineScope(Dispatchers.IO).launch {
+                    runCatching {
+                        val identity = identityResolver.resolve(number)
+                        notifications.showOutgoingCallerId(identity, number)
                     }
                 }
             } else {
-                Intent(Intent.ACTION_DIAL, uri).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
+                context.startActivity(Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
-            context.startActivity(intent)
             Outcome.Success(Unit)
         } catch (error: SecurityException) {
+            ActiveCallTracker.clear()
             Outcome.Failure(AppError.PermissionDenied)
         } catch (error: Exception) {
+            ActiveCallTracker.clear()
             Outcome.Failure(AppError.Unknown(error))
         }
     }

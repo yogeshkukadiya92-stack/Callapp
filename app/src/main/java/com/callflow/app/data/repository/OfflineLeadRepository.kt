@@ -96,6 +96,20 @@ class OfflineLeadRepository @Inject constructor(
             SyncEventEntity(eventId, eventId, "NOTE", noteId, "CREATE", "{\"leadId\":\"$leadId\",\"body\":\"$body\",\"createdAt\":$now}", now, 0, null, SyncStatus.PENDING.name, null),
         )
     }
+
+    override suspend fun addNote(leadId: String, body: String): Result<Unit> = runCatching {
+        val clean = body.trim()
+        require(clean.isNotBlank()) { "Note body cannot be empty" }
+        require(dao.getLead(leadId) != null) { "Lead is no longer assigned" }
+        val now = clock.now().toEpochMilli()
+        val noteId = UUID.randomUUID().toString()
+        val eventId = UUID.randomUUID().toString()
+        val safeBody = clean.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+        dao.insertNoteWithOutbox(
+            NoteEntity(noteId, leadId, null, clean, now, "local-user", "local-install", SyncStatus.PENDING.name),
+            SyncEventEntity(eventId, eventId, "NOTE", noteId, "CREATE", "{\"leadId\":\"$leadId\",\"body\":\"$safeBody\",\"createdAt\":$now}", now, 0, null, SyncStatus.PENDING.name, null),
+        )
+    }
 }
 
 private fun LeadCallSummary.toDomain() = LeadCallStats(leadId, attempts, connected, missed, notConnected, talkTimeSeconds, firstContactedAt?.let(Instant::ofEpochMilli), lastContactedAt?.let(Instant::ofEpochMilli))

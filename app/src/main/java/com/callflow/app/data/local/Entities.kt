@@ -59,7 +59,7 @@ data class CallEntity(
 @Entity(tableName = "call_events", indices = [Index("callId"), Index("occurredAt")])
 data class CallEventEntity(@PrimaryKey val id: String, val callId: String, val type: String, val occurredAt: Long)
 
-@Entity(tableName = "notes", indices = [Index("leadId"), Index("createdAt"), Index("syncStatus")])
+@Entity(tableName = "notes", indices = [Index("leadId"), Index("createdAt"), Index("syncStatus"), Index(value = ["callId", "createdAt"])])
 data class NoteEntity(@PrimaryKey val id: String, val leadId: String?, val callId: String?, val body: String, val createdAt: Long, val createdBy: String, val deviceId: String, val syncStatus: String)
 
 @Entity(tableName = "follow_ups", indices = [Index("leadId"), Index("assignedTo"), Index("scheduledAt"), Index("status"), Index("syncStatus")])
@@ -99,3 +99,10 @@ data class SyncQueueBucket(
     val entityType: String,
     val count: Int,
 )
+
+/** Latest saved call outcome for lead filtering; query projection, not a table. */
+data class LeadCallOutcome(val leadId: String, val code: String, val name: String, val createdAt: Long)
+
+/** Small projections used by the recent call list instead of full lead/note histories. */
+data class RecentCallNote(val callId: String, val body: String)
+data class LeadName(val id: String, val name: String)

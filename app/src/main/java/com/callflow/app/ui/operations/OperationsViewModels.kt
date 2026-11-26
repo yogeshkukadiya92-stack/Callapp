@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
@@ -41,29 +43,36 @@ import com.callflow.app.telecom.PostCallTarget
 
 @HiltViewModel class CallsViewModel @Inject constructor(
     repository: CallRepository,
-    leads: LeadRepository,
     private val contacts: com.callflow.app.core.contacts.DeviceContactResolver,
     private val callLogImporter: com.callflow.app.telecom.CallLogImporter,
+    private val dao: CallFlowDao,
     @ApplicationContext private val appContext: android.content.Context,
+    simPreferenceStore: com.callflow.app.data.session.SimPreferenceStore,
 ) : ViewModel() {
     private val refreshInProgress = MutableStateFlow(false)
     val refreshingCallHistory = refreshInProgress
-    val calls = repository.observeRecentCalls().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val leadNames = leads.observeAllAssignedLeads().map { values -> values.associate { it.id to it.name } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
-    val contactNames = calls.map { callList ->
-        callList.take(40).map { it.phone }.distinct().mapNotNull { phone ->
+    val selectedSimSlot = simPreferenceStore.selectedSimSlot
+        .map<Int, Int?> { it }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), null)
+    val calls = repository.observeCallHistory().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyList())
+    val leadNames = dao.observeRecentCallLeadNames(Int.MAX_VALUE).map { values -> values.associate { it.id to it.name } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyMap())
+    private val contactRefreshTrigger = MutableStateFlow(0)
+    val contactNames = combine(calls, contactRefreshTrigger) { callList, _ ->
+        callList.map { it.phone }.distinct().mapNotNull { phone ->
             contacts.resolveContactName(phone)?.let { name -> phone to name }
         }.toMap()
     }.flowOn(Dispatchers.IO)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyMap())
+    fun observeLatestCallNotePreview(callId: String) = dao.observeLatestCallNotePreview(callId)
     val analysis = calls.map { values: List<CallRecord> -> CallAnalysisCalculator.calculate(values) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CallAnalysis())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), CallAnalysis())
 
     fun refreshCallHistory() {
         if (refreshInProgress.value) return
+        contactRefreshTrigger.value++
+        refreshInProgress.value = true
         viewModelScope.launch(Dispatchers.IO) {
-            refreshInProgress.value = true
             try {
                 if (callLogImporter.importNewCalls() > 0) {
                     com.callflow.app.sync.SyncWorker.syncNow(appContext)
@@ -108,7 +117,10 @@ class CallDetailsViewModel @Inject constructor(
     private val message = MutableStateFlow<String?>(null)
     private val call = calls.observeCall(callId)
     private val notes = dao.observeCallNotes(callId).map { values -> values.map { TimelineItem(it.id, "NOTE", java.time.Instant.ofEpochMilli(it.createdAt), "Call note", it.body) } }
-    private val lead = combine(call, leads.observeAllAssignedLeads()) { value, allLeads -> allLeads.firstOrNull { it.id == value?.leadId } }
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val lead = call.map { it?.leadId }.distinctUntilChanged().flatMapLatest { id ->
+        if (id == null) kotlinx.coroutines.flow.flowOf(null) else leads.observeLead(id)
+    }
     private val contactName = call.map { value ->
         kotlinx.coroutines.withContext(Dispatchers.IO) { value?.phone?.let(contacts::resolveContactName) }
     }
@@ -116,7 +128,7 @@ class CallDetailsViewModel @Inject constructor(
         CallDetailsUiState(false, callValue, leadValue, noteValues, isSaving, message.value, contactValue)
     }.combine(message) { current, msg ->
         current.copy(message = msg)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CallDetailsUiState())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), CallDetailsUiState())
 
     fun addNote(body: String, onSaved: () -> Unit = {}) {
         val current = state.value
@@ -139,15 +151,10 @@ class CallDetailsViewModel @Inject constructor(
             message.value = "Choose a future follow-up date and time"
             return
         }
-        if (current.leadId == null) {
-            val summary = listOfNotNull("Status: ${status.name}", followUpAt?.let { "Next follow-up: $it" }, body.trim().takeIf { it.isNotEmpty() }).joinToString("\n")
-            addNote(summary, onSaved)
-            return
-        }
         saving.value = true
         message.value = null
         viewModelScope.launch {
-            calls.saveDisposition(com.callflow.app.core.model.DispositionInput(callId, current.leadId, status, body, followUpAt))
+            calls.saveCallResult(callId, current.leadId, status, body, followUpAt)
                 .onSuccess { postCall.complete(callId); onSaved() }
                 .onFailure { message.value = it.message ?: "Could not save call details" }
             saving.value = false
@@ -165,23 +172,24 @@ data class TeamContentUiState(val announcements: List<TeamContentItem> = emptyLi
             buildList { for (index in 0 until array.length()) { val item = array.getJSONObject(index); if (item.optBoolean("active", true)) add(TeamContentItem(item.optString("id"), item.optString("title"), item.optString("body"), item.optString("category", "General"))) } }
         }.getOrDefault(emptyList())
         TeamContentUiState(content("team_announcements"), content("call_scripts"))
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TeamContentUiState())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), TeamContentUiState())
     val refreshing = MutableStateFlow(false)
     fun refresh() { if (refreshing.value) return; viewModelScope.launch { refreshing.value = true; sync.syncPending(); refreshing.value = false } }
 }
 data class ReportsUiState(val calls: List<CallRecord> = emptyList(), val leads: List<Lead> = emptyList(), val followUps: List<FollowUpRecord> = emptyList(),val exportAllowed:Boolean=true)
 @HiltViewModel class ReportsViewModel @Inject constructor(calls: CallRepository, leads: LeadRepository, followUps: FollowUpRepository, private val api: CallFlowApi,dao:CallFlowDao) : ViewModel() {
-    val state = combine(calls.observeRecentCalls(), leads.observeAllAssignedLeads(), followUps.observeAll(),dao.observeAppConfiguration()) { callRows, leadRows, followUpRows,configuration -> ReportsUiState(callRows, leadRows, followUpRows,!configuration.any { it.key=="subscription_access"&&it.value.contains("\"exportAllowed\":false") }) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReportsUiState())
+    val state = combine(calls.observeCallHistory(), leads.observeAllAssignedLeads(), followUps.observeAll(),dao.observeAppConfiguration()) { callRows, leadRows, followUpRows,configuration -> ReportsUiState(callRows, leadRows, followUpRows,!configuration.any { it.key=="subscription_access"&&it.value.contains("\"exportAllowed\":false") }) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), ReportsUiState())
     val shiftSummary = MutableStateFlow<ShiftSummaryResponse?>(null)
     val shiftLoading = MutableStateFlow(true)
     val shiftError = MutableStateFlow<String?>(null)
     init { refreshShifts() }
     fun refreshShifts() { viewModelScope.launch { shiftLoading.value = true; shiftError.value = null; runCatching { api.shiftSummary() }.onSuccess { shiftSummary.value = it }.onFailure { shiftError.value = "Shift analytics are temporarily unavailable." }; shiftLoading.value = false } }
 }
-@HiltViewModel class FollowUpsViewModel @Inject constructor(private val repository: FollowUpRepository, leadsRepository: LeadRepository, private val api: CallFlowApi, private val location: LocationCapture) : ViewModel() {
-    val followUps = repository.observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val leads = leadsRepository.observeAllAssignedLeads().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+@HiltViewModel class FollowUpsViewModel @Inject constructor(private val repository: FollowUpRepository, leadsRepository: LeadRepository, dao: CallFlowDao, private val api: CallFlowApi, private val location: LocationCapture) : ViewModel() {
+    val followUps = repository.observeAll().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyList())
+    val leads = leadsRepository.observeAllAssignedLeads().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyList())
+    val calls = dao.observeFollowUpCallIdentities().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val completingIds = MutableStateFlow<Set<String>>(emptySet())
     val completionError = MutableStateFlow<String?>(null)
     val checkedInIds = MutableStateFlow<Set<String>>(emptySet())
@@ -232,8 +240,11 @@ data class AssignmentAvailabilityUiState(
     val saving: Boolean = false,
     val error: String? = null,
 )
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @HiltViewModel class SyncStatusViewModel @Inject constructor(
     private val repository: SyncRepository,
+    private val serverBackup: com.callflow.app.data.backup.ServerBackupStore,
+    @ApplicationContext private val backupContext: android.content.Context,
     private val authRepository: AuthRepository,
     private val api: CallFlowApi,
     private val location: LocationCapture,
@@ -242,14 +253,18 @@ data class AssignmentAvailabilityUiState(
     private val dao: CallFlowDao,
     private val simPreferenceStore: com.callflow.app.data.session.SimPreferenceStore,
 ) : ViewModel() {
-    val pending = repository.observePendingCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
-    val conflicts = repository.observeConflictCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
-    val health = repository.observeHealth().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SyncHealth())
-    val syncBreakdown = dao.observeSyncQueueBreakdown().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val serverBackupState = serverBackup.state
+    fun retryServerBackup() = com.callflow.app.data.backup.ServerBackupWorker.enqueue(backupContext)
+    val pending = repository.observePendingCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), 0)
+    val conflicts = repository.observeConflictCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), 0)
+    val health = repository.observeHealth().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), SyncHealth())
+    val syncBreakdown = simPreferenceStore.selectedSimSlot
+        .flatMapLatest { slot -> dao.observeSyncQueueBreakdown(slot) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyList())
     val syncing = MutableStateFlow(false)
     val assignmentAvailability = MutableStateFlow(AssignmentAvailabilityUiState())
     val permissions = MutableStateFlow(readPermissions())
-    val selectedSimSlot = simPreferenceStore.selectedSimSlot.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+    val selectedSimSlot = simPreferenceStore.selectedSimSlot.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), 0)
     val callingAccounts = MutableStateFlow(callIntegration.callingAccounts())
 
     fun roleIntent() = callIntegration.roleRequestIntent()
@@ -275,7 +290,10 @@ data class AssignmentAvailabilityUiState(
         assignmentAvailability.value = assignmentAvailability.value.copy(loading = true, error = null)
         runCatching { api.assignmentAvailability() }
             .onSuccess { assignmentAvailability.value = AssignmentAvailabilityUiState(acceptingLeads = it.acceptingLeads, loading = false) }
-            .onFailure { assignmentAvailability.value = assignmentAvailability.value.copy(acceptingLeads = null, loading = false, error = "We couldn’t verify your assignment status. Check your connection and try again.") }
+            .onFailure {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                assignmentAvailability.value = assignmentAvailability.value.copy(loading = false, error = syncErrorMessage(it.message ?: "Assignment status unavailable"))
+            }
     } }
     fun setAcceptingLeads(accepting: Boolean) {
         if (assignmentAvailability.value.saving) return
@@ -287,6 +305,17 @@ data class AssignmentAvailabilityUiState(
             }, onFailure = { assignmentAvailability.value = assignmentAvailability.value.copy(saving = false, error = it.message ?: "Location is required to change shift status.") })
         }
     }
-    fun retry() { if (syncing.value) return; viewModelScope.launch { syncing.value = true; repository.syncPending(); syncing.value = false } }
+    fun retry() {
+        if (syncing.value) return
+        syncing.value = true
+        viewModelScope.launch {
+            try {
+                repository.syncPending()
+                refreshAssignmentAvailability()
+            } finally {
+                syncing.value = false
+            }
+        }
+    }
     fun logout() { viewModelScope.launch { authRepository.logout() } }
 }

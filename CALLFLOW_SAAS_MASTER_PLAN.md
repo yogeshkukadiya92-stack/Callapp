@@ -20,7 +20,7 @@ This file preserves the user's agreed product requirements and phased roadmap. R
 
 For the service owner and authorized staff:
 
-- Create companies, company managers and salesperson accounts; no public user signup initially.
+- Create companies, company managers and salesperson accounts. Initial no-public-signup restriction superseded by the user on 2026-11-10: public signup creates an isolated personal app workspace, never membership in an existing company.
 - Activate/suspend accounts, reset passwords, allocate paid seats and revoke sessions.
 - Set per-salesperson prices manually, including negotiated company-specific per-salesperson prices.
 - Manage subscriptions, payments, renewals, integrations and service health.
@@ -217,3 +217,7 @@ Verify current documentation and actual installed stack versions during implemen
 # Implementation progress
 
 - Phase 6 implemented locally: licensed availability-aware auto-assignment, assignment rules, leave/shift exclusion, first-contact and next-action tracking, SLA/stalled/ageing alerts, opt-out controls and reasoned reassignment. Automated regression coverage is included; live PostgreSQL + Android end-to-end validation remains the deployment gate.
+
+## 2026-11-10 — Personal workspace signup
+
+User explicitly selected a separate account/workspace for every public signup. Android signup and transactional backend creation are implemented locally. Email/password signup creates one salesperson membership in a server-generated tenant, default stages/dispositions and zero-charge manual access; it does not grant company-manager/owner privileges or purchase seats. Existing CRM account emails are reserved. Live deployment and device verification are tracked in `docs/PERSONAL_SIGNUP.md`.

@@ -47,6 +47,40 @@ class OfflineCallDurabilityTest {
         context.deleteDatabase(databaseName)
     }
 
+    @Test fun restored_history_includes_calls_older_than_the_recent_limit() = runTest {
+        val dao = database.dao()
+        dao.insertRemoteCalls((0 until 285).map { index ->
+            CallEntity("restored-$index", null, null, "local-user", null, "+919876543210", "OUTGOING",
+                now.minusSeconds(index.toLong()).toEpochMilli(), null, now.toEpochMilli(), null, "SYNCED")
+        })
+        val repository = OfflineCallRepository(database, dao, clock)
+        assertEquals(250, repository.observeRecentCalls().first().size)
+        val history = repository.observeCallHistory().first()
+        assertEquals(285, history.size)
+        assertEquals("restored-284", history.last().id)
+    }
+
+    @Test fun unassigned_call_result_creates_persistent_follow_up_without_invalid_sync_event() = runTest {
+        val dao = database.dao()
+        val callId = "unassigned-reminder"
+        dao.insertRemoteCalls(listOf(CallEntity(callId, null, null, "local-user", null, "+919876543210", "OUTGOING", now.toEpochMilli(), null, now.toEpochMilli(), null, "PENDING")))
+        val repository = OfflineCallRepository(database, dao, clock)
+        val at = Instant.now().plusSeconds(7200)
+        val status = com.callflow.app.core.model.DispositionOption("follow_up", "FOLLOW_UP", "Follow-up", false, true, "follow_up")
+        repository.saveCallResult(callId, null, status, "Call tomorrow", at).getOrThrow()
+        database.close()
+        database = openDatabase()
+        val reminder = database.dao().observeAllFollowUps().first().single()
+        assertEquals("local-call:$callId", reminder.leadId)
+        assertEquals(at.toEpochMilli(), reminder.scheduledAt)
+        assertEquals("PENDING", reminder.status)
+        assertTrue(database.dao().observeCallNotes(callId).first().single().body.contains("Call tomorrow"))
+        assertTrue(database.dao().syncEvents("FOLLOW_UP", reminder.id).isEmpty())
+        OfflineFollowUpRepository(database, database.dao(), clock).complete(reminder.id).getOrThrow()
+        assertEquals("COMPLETED", database.dao().getFollowUp(reminder.id)?.status)
+        assertTrue(database.dao().syncEvents("FOLLOW_UP", reminder.id).isEmpty())
+    }
+
     @Test fun call_attempt_survives_database_reopen_with_lifecycle_and_outbox() = runTest {
         val repository = OfflineCallRepository(database, database.dao(), clock)
         val lead = Lead(
@@ -76,6 +110,45 @@ class OfflineCallDurabilityTest {
         val outbox = database.dao().syncEvents("CALL", callId)
         assertEquals(1, outbox.size)
         assertEquals(SyncStatus.PENDING.name, outbox.single().status)
+    }
+
+    @Test fun external_call_is_completed_with_note_and_sync_events() = runTest {
+        val repository = OfflineCallRepository(database, database.dao(), clock)
+        val lead = Lead("manual-lead", null, "Anita", null, null, "+919876543210", "9876543210",
+            "new", "employee", null, null, now, 1)
+        val status = com.callflow.app.core.model.postCallStatuses.first { it.code == "WARM" }
+        repository.recordExternalCall(lead, status, "Spoke outside the app", null).getOrThrow()
+        val call = repository.observeRecentCalls().first().single()
+        assertEquals(lead.id, call.leadId)
+        assertEquals(now, call.endedAt)
+        assertEquals(null, call.answeredAt)
+        assertEquals(listOf("MANUALLY_RECORDED"), database.dao().callEvents(call.id).map { it.type })
+        assertEquals(1, database.dao().syncEvents("CALL", call.id).size)
+        assertTrue(database.dao().observeCallNotes(call.id).first().single().body.contains("Spoke outside the app"))
+
+
+    }
+
+    @Test fun invalid_external_call_does_not_leave_an_attempt() = runTest {
+        val repository = OfflineCallRepository(database, database.dao(), clock)
+        val lead = Lead("manual-lead", null, "Anita", null, null, "+919876543210", "9876543210",
+            "new", "employee", null, null, now, 1)
+        val status = com.callflow.app.core.model.postCallStatuses.first().copy(requiresNote = true)
+        assertTrue(repository.recordExternalCall(lead, status, "", null).isFailure)
+        assertTrue(repository.observeRecentCalls().first().isEmpty())
+    }
+
+    @Test fun latest_status_query_keeps_only_the_last_outcome_per_lead() = runTest {
+        val dao = database.dao()
+        dao.upsertDispositions(listOf(
+            com.callflow.app.data.local.DispositionEntity("warm", "WARM", "Warm", null, 0, true, false, false, "qualified"),
+            com.callflow.app.data.local.DispositionEntity("hot", "HOT", "Hot", null, 1, true, false, false, "hot"),
+        ))
+        dao.insertCallDisposition(com.callflow.app.data.local.CallDispositionEntity("one", "call-one", "lead", "warm", 100, "user", "PENDING"))
+        dao.insertCallDisposition(com.callflow.app.data.local.CallDispositionEntity("two", "call-two", "lead", "hot", 200, "user", "PENDING"))
+        assertEquals("HOT", dao.observeLatestLeadCallOutcomes().first().single().code)
+        dao.insertCallDisposition(com.callflow.app.data.local.CallDispositionEntity("three", "call-three", "lead", "warm", 200, "user", "PENDING"))
+        assertEquals("WARM", dao.observeLatestLeadCallOutcomes().first().single().code)
     }
 
     @Test fun disconnect_time_is_not_extended_by_late_removal_callback() = runTest {
@@ -217,6 +290,7 @@ class OfflineCallDurabilityTest {
         val dao = database.dao()
         dao.insertCall(CallEntity("unmatched-call", null, null, "employee", null, "+919876543210", CallDirection.OUTGOING.name, now.toEpochMilli(), now.toEpochMilli(), now.plusSeconds(60).toEpochMilli(), null, SyncStatus.SYNCED.name))
         OfflineCallRepository(database, dao, clock).addCallNote("unmatched-call", null, "Saved before assignment").getOrThrow()
+        dao.insertFollowUp(com.callflow.app.data.local.FollowUpEntity("local-reminder", "local-call:unmatched-call", now.plusSeconds(3600).toEpochMilli(), "Call again", 1, "local-user", "CALL", "PENDING", now.toEpochMilli(), now.toEpochMilli(), 1, "PENDING"))
         val cursorStore = SyncCursorStore(context)
         cursorStore.clear()
         val applier = DeltaSyncApplier(database, dao, cursorStore, clock)
@@ -228,6 +302,8 @@ class OfflineCallDurabilityTest {
             )
         )
 
+        assertEquals("lead-live", dao.getFollowUp("local-reminder")?.leadId)
+        assertTrue(dao.syncEvents("FOLLOW_UP", "local-reminder").single().payload.contains("lead-live"))
         val linked = dao.observeCall("unmatched-call").first()
         assertEquals("lead-live", linked?.leadId)
         assertEquals("campaign-1", linked?.campaignId)

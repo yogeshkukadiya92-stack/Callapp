@@ -37,9 +37,11 @@ fun PostCallNoteDialog(
     name: String, phone: String, detail: String, saving: Boolean, error: String?,
     unmatched: Boolean, onDismiss: () -> Unit,
     onSave: (DispositionOption, String, Instant?) -> Unit,
+    title: String = "Add Note", saveLabel: String = "Save Note",
 ) {
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var note by rememberSaveable { mutableStateOf("") }
+    var fieldValues by remember { mutableStateOf(mapOf<String, String>()) }
     var dateMillis by rememberSaveable { mutableStateOf<Long?>(null) }
     var expanded by remember { mutableStateOf(false) }
     val selected = postCallStatuses.firstOrNull { it.id == selectedId }
@@ -47,8 +49,8 @@ fun PostCallNoteDialog(
     val formatter = remember { DateTimeFormatter.ofPattern("dd MMM yyyy, hh:mm a").withZone(ZoneId.systemDefault()) }
     fun chooseDate() {
         val initial = (dateMillis?.let(Instant::ofEpochMilli) ?: Instant.now().plusSeconds(3600)).atZone(ZoneId.systemDefault())
-        DatePickerDialog(context, { _, year, month, day ->
-            TimePickerDialog(context, { _, hour, minute ->
+        DatePickerDialog(com.callflow.app.ui.theme.themedDialogContext(context), { _, year, month, day ->
+            TimePickerDialog(com.callflow.app.ui.theme.themedDialogContext(context), { _, hour, minute ->
                 dateMillis = ZonedDateTime.of(year, month + 1, day, hour, minute, 0, 0, ZoneId.systemDefault()).toInstant().toEpochMilli()
             }, initial.hour, initial.minute, false).show()
         }, initial.year, initial.monthValue - 1, initial.dayOfMonth).apply { datePicker.minDate = System.currentTimeMillis() }.show()
@@ -58,7 +60,7 @@ fun PostCallNoteDialog(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 20.dp).imePadding(),
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, Color(0xFF263246)),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             tonalElevation = 8.dp
         ) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -66,17 +68,17 @@ fun PostCallNoteDialog(
                     Modifier
                         .align(Alignment.CenterHorizontally)
                         .size(width = 40.dp, height = 4.dp)
-                        .background(Color(0xFF384358), CircleShape)
+                        .background(MaterialTheme.colorScheme.outline, CircleShape)
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Add Note", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text("Record call disposition and follow-up plan", style = MaterialTheme.typography.bodySmall, color = Slate)
                 }
                 Card(
                     Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    border = BorderStroke(1.dp, Color(0xFF263246))
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Surface(
@@ -116,7 +118,7 @@ fun PostCallNoteDialog(
                         enabled = !saving,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, if (dateMillis != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else Color(0xFF2E384D))
+                        border = BorderStroke(1.dp, if (dateMillis != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline)
                     ) {
                         Text(
                             dateMillis?.let { formatter.format(Instant.ofEpochMilli(it)) } ?: "Next Follow-up Date",
@@ -140,28 +142,33 @@ fun PostCallNoteDialog(
                     enabled = !saving,
                     shape = RoundedCornerShape(14.dp)
                 )
+                com.callflow.app.ui.calling.CustomNoteFields(fieldValues) { field, value -> if (value.length <= 120) fieldValues = fieldValues + (field to value) }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 4.dp)) {
+                    val effectiveStatus = selected ?: postCallStatuses.firstOrNull { it.code == "WARM" } ?: postCallStatuses.first()
+                    val fullNote = com.callflow.app.data.session.combineNoteWithFields(note, fieldValues)
+                    val noteLimit = if (unmatched) 350 else 500
+                    val canSave = (selected != null || fullNote.isNotBlank()) && fullNote.length <= noteLimit && !saving
                     Button(
-                        onClick = { selected?.let { onSave(it, note, dateMillis?.let(Instant::ofEpochMilli)) } },
-                        enabled = selected != null && !saving,
+                        onClick = { onSave(effectiveStatus, fullNote, dateMillis?.let(Instant::ofEpochMilli)) },
+                        enabled = canSave,
                         modifier = Modifier.weight(1f).height(50.dp),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = Color.White,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
                             disabledContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
-                            disabledContentColor = Color.White.copy(alpha = 0.35f)
+                            disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
                         )
                     ) {
-                        Text(if (saving) "Saving…" else "Save Note", fontWeight = FontWeight.Bold)
+                        Text(if (saving) "Saving…" else saveLabel, fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
                         onClick = onDismiss,
                         enabled = !saving,
                         modifier = Modifier.weight(1f).height(50.dp),
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, Color(0xFF2E384D))
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                     ) {
                         Text("Cancel", fontWeight = FontWeight.Medium)
                     }

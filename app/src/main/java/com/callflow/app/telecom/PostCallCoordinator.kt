@@ -65,7 +65,7 @@ class PostCallCoordinator @Inject constructor(@dagger.hilt.android.qualifiers.Ap
     @Synchronized fun complete(callId: String) { pending.removeAll { it.callId == callId }; publish() }
     @Synchronized fun consume(value: PostCallTarget) {
         // Keep the result and reminder pending, but navigate automatically only
-        // once, including across process recreation. A notification tap can reopen it.
+        // once per session. An explicit notification tap can open it again.
         consumedNavigation.add(value.callId)
         publish()
     }
@@ -86,7 +86,7 @@ class PostCallCoordinator @Inject constructor(@dagger.hilt.android.qualifiers.Ap
         mutableTarget.value = pending.firstOrNull { it.callId !in consumedNavigation }
 
         val manager = context.getSystemService(android.app.NotificationManager::class.java)
-        if (pending.isEmpty()) manager.cancel(4802) else runCatching {
+        if (pending.isEmpty() || !com.callflow.app.data.session.NotificationPreferences(context).callNoteReminders) manager.cancel(4802) else runCatching {
             val channel = android.app.NotificationChannel(
                 "callflow_results",
                 "Call notes",
@@ -118,6 +118,28 @@ class PostCallCoordinator @Inject constructor(@dagger.hilt.android.qualifiers.Ap
                 android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
             )
 
+            val remoteInput = androidx.core.app.RemoteInput.Builder(TelecomActionReceiver.KEY_QUICK_NOTE)
+                .setLabel("Type note…")
+                .build()
+
+            val quickReplyIntent = android.content.Intent(context, TelecomActionReceiver::class.java).apply {
+                this.action = TelecomActionReceiver.ACTION_SAVE_QUICK_NOTE
+                putExtra("extra_call_id", latest.callId)
+                putExtra("extra_lead_id", latest.leadId)
+            }
+            val quickReplyPendingIntent = android.app.PendingIntent.getBroadcast(
+                context,
+                1001,
+                quickReplyIntent,
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or (if (android.os.Build.VERSION.SDK_INT >= 31) android.app.PendingIntent.FLAG_MUTABLE else 0)
+            )
+
+            val quickReplyAction = androidx.core.app.NotificationCompat.Action.Builder(
+                com.callflow.app.R.drawable.ic_callflow,
+                "QUICK NOTE",
+                quickReplyPendingIntent
+            ).addRemoteInput(remoteInput).build()
+
             manager.notify(
                 4802,
                 androidx.core.app.NotificationCompat.Builder(context, "callflow_results")
@@ -129,6 +151,7 @@ class PostCallCoordinator @Inject constructor(@dagger.hilt.android.qualifiers.Ap
                     .setContentIntent(action)
                     .setAutoCancel(true)
                     .setOnlyAlertOnce(true)
+                    .addAction(quickReplyAction)
                     .addAction(com.callflow.app.R.drawable.ic_callflow, "ADD NOTE", action)
                     .build()
             )

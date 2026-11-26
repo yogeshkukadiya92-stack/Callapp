@@ -139,10 +139,13 @@ fun CallFlowApp(sessionViewModel: AppSessionViewModel = hiltViewModel()) = CallF
 }
 
 @Composable
-private fun MainNavigation(employeeName: String, employeePhone: String?, onLogout: () -> Unit, postCallViewModel: PostCallNavigationViewModel = hiltViewModel()) {
+private fun MainNavigation(employeeName: String, employeePhone: String?, onLogout: () -> Unit, postCallViewModel: PostCallNavigationViewModel = hiltViewModel(), permissionCallsViewModel: CallsViewModel = hiltViewModel()) {
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
+    if (currentRoute != "settings") {
+        com.callflow.app.ui.permissions.CallPermissionAccess(reminderKey = currentRoute ?: "home", onAccessGranted = permissionCallsViewModel::refreshCallHistory)
+    }
     val postCallTarget by postCallViewModel.target.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(postCallTarget) {
         postCallTarget?.let { target ->
@@ -158,15 +161,24 @@ private fun MainNavigation(employeeName: String, employeePhone: String?, onLogou
             postCallViewModel.consume(target)
         }
     }
-    val topLevel = destinations.any { it.route == currentRoute } || currentRoute == "connected-calls" || currentRoute?.startsWith("filtered-calls") == true
-    fun navigateTopLevel(route: String) { nav.navigate(route) { popUpTo("home") { saveState = true }; launchSingleTop = true; restoreState = true } }
+    val topLevel = destinations.any { it.route == currentRoute } || currentRoute == "connected-calls" || (currentRoute?.startsWith("filtered-calls") == true || currentRoute?.startsWith("dated-calls") == true)
+    fun navigateTopLevel(route: String) {
+        if (currentRoute == route) return
+        nav.navigate(route) {
+            popUpTo("home") { saveState = true }
+            launchSingleTop = true
+            // Restoring the start destination can restore its saved child call-history stack.
+            // The Analytics tab must always show the overview itself.
+            restoreState = route != "home"
+        }
+    }
     Scaffold(bottomBar = {
         if (topLevel) NavigationBar(
             containerColor = MaterialTheme.colorScheme.surface,
             tonalElevation = 8.dp
         ) {
             destinations.forEach { item ->
-                val selected = currentRoute == item.route || (item.route == "calls" && (currentRoute == "connected-calls" || currentRoute?.startsWith("filtered-calls") == true))
+                val selected = currentRoute == item.route || (item.route == "calls" && (currentRoute == "connected-calls" || (currentRoute?.startsWith("filtered-calls") == true || currentRoute?.startsWith("dated-calls") == true)))
                 NavigationBarItem(
                     modifier = Modifier.testTag("nav-${item.route}"),
                     selected = selected,
@@ -193,7 +205,16 @@ private fun MainNavigation(employeeName: String, employeePhone: String?, onLogou
             }
         }
     }) { padding ->
-        NavHost(navController = nav, startDestination = "home", modifier = Modifier.padding(padding)) {
+        NavHost(
+            navController = nav,
+            startDestination = "home",
+            modifier = Modifier.padding(padding),
+            // Avoid keeping two data-heavy screens composing during tab transitions.
+            enterTransition = { androidx.compose.animation.EnterTransition.None },
+            exitTransition = { androidx.compose.animation.ExitTransition.None },
+            popEnterTransition = { androidx.compose.animation.EnterTransition.None },
+            popExitTransition = { androidx.compose.animation.ExitTransition.None },
+        ) {
             composable("home") { HomeScreen(employeeName = employeeName, onDialNumber = { nav.navigate("manual-dial") }, onOpenMetric = { nav.navigate("filtered-calls/$it") }) }
             composable("leads") { LeadsScreen(onLeadClick = { nav.navigate("lead/$it") }, onCallLead = { nav.navigate("call-now/$it") }) }
             composable("lead/{leadId}", arguments = listOf(navArgument("leadId") { type = NavType.StringType })) { LeadDetailScreen(onBack = { nav.navigateUp() }, onCall = { nav.navigate("call/$it") }) }
@@ -201,6 +222,19 @@ private fun MainNavigation(employeeName: String, employeePhone: String?, onLogou
             composable("call-now/{leadId}", arguments = listOf(navArgument("leadId") { type = NavType.StringType })) { CallingScreen(onBack = { nav.navigateUp() }, autoStart = true) }
             composable("disposition/{leadId}/{callId}", arguments = listOf(navArgument("leadId") { type = NavType.StringType }, navArgument("callId") { type = NavType.StringType })) { DispositionScreen(onBack = { nav.navigateUp() }, onSaved = { nav.navigate("calls") { popUpTo("home") } }, onSaveNext = { nextLeadId -> if (nextLeadId == null) navigateTopLevel("leads") else nav.navigate("call/$nextLeadId") { popUpTo("home") } }) }
             composable("calls") { CallsScreen(onDialNumber = { nav.navigate("manual-dial") }, onOpenCall = { nav.navigate("call-details/$it") }, onAddNote = { nav.navigate("call-details/$it?postCall=true") }) }
+            composable("dated-calls/{from}/{to}", arguments = listOf(
+                navArgument("from") { type = NavType.StringType },
+                navArgument("to") { type = NavType.StringType },
+            )) { entry ->
+                CallsScreen(
+                    initialRange = "Custom",
+                    initialFromDate = entry.arguments?.getString("from")?.let(java.time.LocalDate::parse),
+                    initialToDate = entry.arguments?.getString("to")?.let(java.time.LocalDate::parse),
+                    onDialNumber = { nav.navigate("manual-dial") },
+                    onOpenCall = { nav.navigate("call-details/$it") },
+                    onAddNote = { nav.navigate("call-details/$it?postCall=true") },
+                )
+            }
             composable("connected-calls") { CallsScreen(initialFilter = "Connected", onDialNumber = { nav.navigate("manual-dial") }, onOpenCall = { nav.navigate("call-details/$it") }, onAddNote = { nav.navigate("call-details/$it?postCall=true") }) }
             composable("filtered-calls/{kind}", arguments = listOf(navArgument("kind") { type = NavType.StringType })) { entry ->
                 val kind = entry.arguments?.getString("kind").orEmpty()
@@ -240,10 +274,10 @@ private fun HomeScreen(employeeName: String, onDialNumber: () -> Unit, onOpenMet
         "30 days" -> LocalDate.now().minusDays(29)
         else -> LocalDate.now()
     }.atStartOfDay(ZoneId.systemDefault()).toInstant()
-    val calls = allCalls.filter { it.startedAt >= rangeStart }
-    val analysis = CallAnalysisCalculator.calculate(calls)
-    val connectedIncoming = calls.count { it.direction == CallDirection.INCOMING && it.status == CallStatus.CONNECTED }
-    val connectedOutgoing = calls.count { it.direction == CallDirection.OUTGOING && it.status == CallStatus.CONNECTED }
+    val calls = androidx.compose.runtime.remember(allCalls, rangeStart) { allCalls.filter { it.startedAt >= rangeStart } }
+    val analysis = androidx.compose.runtime.remember(calls) { CallAnalysisCalculator.calculate(calls) }
+    val connectedIncoming = androidx.compose.runtime.remember(calls) { calls.count { it.direction == CallDirection.INCOMING && it.status == CallStatus.CONNECTED } }
+    val connectedOutgoing = androidx.compose.runtime.remember(calls) { calls.count { it.direction == CallDirection.OUTGOING && it.status == CallStatus.CONNECTED } }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {

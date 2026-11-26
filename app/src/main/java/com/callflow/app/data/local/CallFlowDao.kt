@@ -9,6 +9,15 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface CallFlowDao {
+    @Query("UPDATE sync_events SET status = 'FAILED', lastError = 'Previous sync interrupted; retrying' WHERE status = 'SYNCING'")
+    suspend fun recoverInterruptedSyncEvents()
+
+    @Query("SELECT EXISTS(SELECT 1 FROM leads WHERE serverId IS NOT NULL AND createdAt IS NULL)")
+    suspend fun hasLeadsMissingCreatedAt(): Boolean
+
+    @Query("UPDATE leads SET createdAt = :createdAt WHERE id = :id AND createdAt IS NULL")
+    suspend fun backfillLeadCreatedAt(id: String, createdAt: Long)
+
     @Query("DELETE FROM call_dispositions") suspend fun clearCallDispositions()
     @Query("DELETE FROM call_events") suspend fun clearCallEvents()
     @Query("DELETE FROM notes") suspend fun clearNotes()
@@ -36,8 +45,14 @@ interface CallFlowDao {
     @Query("SELECT * FROM leads WHERE name LIKE '%' || :query || '%' OR company LIKE '%' || :query || '%' OR city LIKE '%' || :query || '%' OR (:digits != '' AND normalizedPhone LIKE '%' || :digits || '%') ORDER BY updatedAt DESC LIMIT :limit")
     fun searchLeads(query: String, digits: String, limit: Int = 100): Flow<List<LeadEntity>>
 
-    @Query("SELECT * FROM leads WHERE normalizedPhone = :normalizedPhone")
-    suspend fun findByPhone(normalizedPhone: String): List<LeadEntity>
+    @Query("SELECT * FROM leads WHERE normalizedPhone = :normalizedPhone OR (length(:last10) >= 10 AND normalizedPhone LIKE '%' || :last10)")
+    suspend fun findByPhoneWithFallback(normalizedPhone: String, last10: String): List<LeadEntity>
+
+    suspend fun findByPhone(normalizedPhone: String): List<LeadEntity> {
+        val digits = normalizedPhone.filter(Char::isDigit)
+        val last10 = if (digits.length >= 10) digits.takeLast(10) else ""
+        return findByPhoneWithFallback(normalizedPhone, last10)
+    }
 
     @Query("SELECT * FROM leads WHERE id = :id LIMIT 1")
     suspend fun getLead(id: String): LeadEntity?
@@ -51,6 +66,25 @@ interface CallFlowDao {
     @Query("SELECT * FROM notes WHERE callId = :callId ORDER BY createdAt DESC")
     fun observeCallNotes(callId: String): Flow<List<NoteEntity>>
 
+    @Query("SELECT substr(body, 1, 500) FROM notes WHERE callId = :callId ORDER BY createdAt DESC, rowid DESC LIMIT 1")
+    fun observeLatestCallNotePreview(callId: String): Flow<String?>
+
+    @Query("SELECT * FROM notes WHERE callId IS NOT NULL AND body LIKE '%Next follow-up:%' ORDER BY createdAt")
+    suspend fun legacyScheduledCallNotes(): List<NoteEntity>
+
+    @Query("SELECT * FROM notes WHERE callId IS NOT NULL ORDER BY createdAt DESC")
+    fun observeAllCallNotes(): Flow<List<NoteEntity>>
+
+    @Query("""SELECT n.callId, n.body FROM notes n
+        WHERE n.callId IN (SELECT id FROM calls ORDER BY startedAt DESC LIMIT :limit)
+        AND n.rowid = (SELECT latest.rowid FROM notes latest WHERE latest.callId = n.callId
+            ORDER BY latest.createdAt DESC, latest.rowid DESC LIMIT 1)""")
+    fun observeRecentCallNotes(limit: Int = 250): Flow<List<RecentCallNote>>
+
+    @Query("""SELECT id, name FROM leads
+        WHERE id IN (SELECT leadId FROM calls ORDER BY startedAt DESC LIMIT :limit)""")
+    fun observeRecentCallLeadNames(limit: Int = 250): Flow<List<LeadName>>
+
     @Query("SELECT * FROM calls WHERE leadId = :leadId ORDER BY startedAt DESC")
     fun observeCalls(leadId: String): Flow<List<CallEntity>>
 
@@ -62,6 +96,12 @@ interface CallFlowDao {
         MIN(startedAt) AS firstContactedAt, MAX(startedAt) AS lastContactedAt
         FROM calls WHERE leadId IS NOT NULL GROUP BY leadId""")
     fun observeLeadCallSummaries(): Flow<List<LeadCallSummary>>
+
+    @Query("""SELECT cd.leadId, d.code, d.name, cd.createdAt
+        FROM call_dispositions cd JOIN dispositions d ON d.id = cd.dispositionId
+        WHERE cd.id = (SELECT latest.id FROM call_dispositions latest
+            WHERE latest.leadId = cd.leadId ORDER BY latest.createdAt DESC, latest.rowid DESC LIMIT 1)""")
+    fun observeLatestLeadCallOutcomes(): Flow<List<LeadCallOutcome>>
 
     @Query("SELECT * FROM follow_ups WHERE leadId = :leadId ORDER BY scheduledAt DESC")
     fun observeFollowUps(leadId: String): Flow<List<FollowUpEntity>>
@@ -105,11 +145,22 @@ interface CallFlowDao {
     @Query("SELECT * FROM calls ORDER BY startedAt DESC LIMIT :limit")
     fun observeRecentCalls(limit: Int = 250): Flow<List<CallEntity>>
 
+    @Query("SELECT * FROM calls ORDER BY startedAt DESC")
+    fun observeCallHistory(): Flow<List<CallEntity>>
+
+    @Query("SELECT * FROM calls WHERE id GLOB 'legacy-*' ORDER BY startedAt DESC")
+    fun observeImportedCallHistory(): Flow<List<CallEntity>>
+
     @Query("SELECT * FROM calls WHERE normalizedPhone = :phone AND direction = 'OUTGOING' AND endedAt IS NULL AND startedAt >= :since ORDER BY startedAt DESC LIMIT 2")
     suspend fun findRecentOpenCalls(phone: String, since: Long): List<CallEntity>
 
-    @Query("SELECT * FROM calls WHERE leadId IS NULL AND normalizedPhone = :phone ORDER BY startedAt")
+    @Query("SELECT * FROM calls WHERE leadId IS NULL AND normalizedPhone = :phone AND id NOT GLOB 'legacy-*' ORDER BY startedAt")
     suspend fun unmatchedCallsByPhone(phone: String): List<CallEntity>
+
+    @Query("""UPDATE calls SET leadId = :leadId WHERE id = :callId AND id GLOB 'legacy-*'
+        AND serverId = :callId AND leadId IS NULL AND syncStatus = 'SYNCED'
+        AND EXISTS (SELECT 1 FROM leads WHERE id = :leadId AND serverId IS NOT NULL)""")
+    suspend fun backfillImportedCallLead(callId: String, leadId: String)
 
     @Query("UPDATE calls SET leadId = :leadId, campaignId = :campaignId, syncStatus = 'PENDING' WHERE id = :callId AND leadId IS NULL")
     suspend fun linkCallToLead(callId: String, leadId: String, campaignId: String?)
@@ -210,11 +261,18 @@ interface CallFlowDao {
     @Query("SELECT * FROM sync_events WHERE entityType = :entityType AND entityId = :entityId ORDER BY createdAt")
     suspend fun syncEvents(entityType: String, entityId: String): List<SyncEventEntity>
 
-    @Query("SELECT * FROM sync_events WHERE status IN ('PENDING', 'FAILED') ORDER BY createdAt LIMIT :limit")
-    suspend fun pendingSyncEvents(limit: Int): List<SyncEventEntity>
+    @Query("""SELECT sync_events.* FROM sync_events
+        LEFT JOIN calls ON calls.id = sync_events.entityId AND sync_events.entityType = 'CALL'
+        WHERE sync_events.status IN ('PENDING', 'FAILED')
+        AND (sync_events.entityType != 'CALL' OR :selectedSimSlot = 0 OR calls.simSlot = :selectedSimSlot)
+        ORDER BY sync_events.createdAt LIMIT :limit""")
+    suspend fun pendingSyncEvents(limit: Int, selectedSimSlot: Int = 0): List<SyncEventEntity>
 
-    @Query("DELETE FROM sync_events WHERE entityType = 'CALL' AND entityId IN (SELECT id FROM calls WHERE simSlot IS NOT NULL AND simSlot != :allowedSlot) AND status = 'PENDING'")
+    @Query("DELETE FROM sync_events WHERE entityType = 'CALL' AND entityId IN (SELECT id FROM calls WHERE simSlot IS NULL OR simSlot != :allowedSlot) AND status IN ('PENDING', 'FAILED')")
     suspend fun purgePendingCallSyncEventsForOtherSims(allowedSlot: Int)
+
+    @Query("UPDATE sync_events SET status = 'FAILED', lastError = 'Retrying after sign-in or restore' WHERE status = 'SYNCING'")
+    suspend fun retryInterruptedSyncEvents()
 
     @Query("UPDATE sync_events SET status = 'SYNCING', attemptCount = attemptCount + 1, lastAttemptAt = :at, lastError = NULL WHERE id IN (:ids) AND status IN ('PENDING', 'FAILED')")
     suspend fun markSyncing(ids: List<String>, at: Long)
@@ -256,14 +314,41 @@ interface CallFlowDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertConflict(conflict: SyncConflictEntity)
 
+    @Query("SELECT EXISTS(SELECT 1 FROM sync_conflicts WHERE entityType = :type AND entityId = :entityId AND localVersion = :localVersion AND serverVersion = :serverVersion AND localPayload = :localPayload AND serverPayload = :serverPayload AND status = 'OPEN')")
+    suspend fun hasOpenConflict(type: String, entityId: String, localVersion: Long, serverVersion: Long, localPayload: String, serverPayload: String): Boolean
+
+    @Transaction
+    suspend fun recordConflict(conflict: SyncConflictEntity) {
+        if (!hasOpenConflict(conflict.entityType, conflict.entityId, conflict.localVersion, conflict.serverVersion, conflict.localPayload, conflict.serverPayload)) insertConflict(conflict)
+    }
+
+    @Query("UPDATE sync_conflicts SET status = 'RESOLVED' WHERE entityType = :type AND entityId = :entityId AND status = 'OPEN' AND serverVersion <= :confirmedVersion AND NOT EXISTS (SELECT 1 FROM sync_events WHERE entityType = :type AND entityId = :entityId AND status IN ('PENDING', 'SYNCING', 'FAILED'))")
+    suspend fun resolveConfirmedConflicts(type: String, entityId: String, confirmedVersion: Long)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM sync_conflicts AS c WHERE c.status = 'OPEN' AND NOT EXISTS (SELECT 1 FROM sync_events AS e WHERE e.entityType = c.entityType AND e.entityId = c.entityId AND e.status IN ('PENDING', 'SYNCING', 'FAILED')))")
+    suspend fun hasConflictsReadyForRefresh(): Boolean
+
+    @Query("SELECT * FROM sync_conflicts ORDER BY createdAt, id")
+    suspend fun syncConflicts(): List<SyncConflictEntity>
+
     @Query("SELECT COUNT(*) FROM sync_conflicts WHERE status = 'OPEN'")
     fun observeOpenConflictCount(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM sync_events WHERE status IN ('PENDING', 'FAILED')")
-    fun observePendingSyncCount(): Flow<Int>
+    @Query("""SELECT COUNT(*) FROM sync_events AS e
+        LEFT JOIN calls AS c ON c.id = e.entityId AND e.entityType = 'CALL'
+        WHERE e.status IN ('PENDING', 'FAILED', 'SYNCING')
+        AND (e.entityType != 'CALL' OR :selectedSimSlot = 0 OR c.simSlot = :selectedSimSlot)""")
+    fun observePendingSyncCount(selectedSimSlot: Int = 0): Flow<Int>
 
-    @Query("SELECT status, entityType, COUNT(*) AS count FROM sync_events WHERE status != 'SYNCED' GROUP BY status, entityType ORDER BY status, entityType")
-    fun observeSyncQueueBreakdown(): Flow<List<SyncQueueBucket>>
+    @Query("""SELECT e.status AS status, e.entityType AS entityType, COUNT(*) AS count FROM sync_events AS e
+        LEFT JOIN calls AS c ON c.id = e.entityId AND e.entityType = 'CALL'
+        WHERE e.status != 'SYNCED'
+        AND (e.entityType != 'CALL' OR :selectedSimSlot = 0 OR c.simSlot = :selectedSimSlot)
+        GROUP BY e.status, e.entityType ORDER BY e.status, e.entityType""")
+    fun observeSyncQueueBreakdown(selectedSimSlot: Int = 0): Flow<List<SyncQueueBucket>>
+
+    @Query("SELECT DISTINCT c.id, c.normalizedPhone AS phone FROM calls c JOIN follow_ups f ON f.leadId = 'local-call:' || c.id")
+    fun observeFollowUpCallIdentities(): Flow<List<FollowUpCallIdentity>>
 
     @Query("SELECT * FROM follow_ups ORDER BY scheduledAt")
     fun observeAllFollowUps(): Flow<List<FollowUpEntity>>
@@ -280,3 +365,5 @@ interface CallFlowDao {
     @Query("UPDATE follow_ups SET status = 'CANCELLED', updatedAt = :at, version = version + 1, syncStatus = 'PENDING' WHERE id = :id")
     suspend fun cancelFollowUp(id: String, at: Long)
 }
+
+data class FollowUpCallIdentity(val id: String, val phone: String)

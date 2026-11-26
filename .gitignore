@@ -9,6 +9,10 @@ captures/
 
 # Local QA and release artifacts
 *.apk
+*.aab
+*.jks
+*.keystore
+*signing.properties
 bugreport-*.zip
 callflow-*-emulator.png
 

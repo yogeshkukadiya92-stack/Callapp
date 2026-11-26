@@ -134,6 +134,25 @@ open class DeviceContactResolver @Inject constructor(
                     }
                 }
             }
+
+            // In-memory digit match for contacts formatted with spaces/dashes e.g. "98765 43210" or "+91 98765-43210"
+            if (last10.length >= 6) {
+                val suffix6 = last10.takeLast(6)
+                val broadSelection = "${ContactsContract.CommonDataKinds.Phone.NUMBER} LIKE ?"
+                val broadArgs = arrayOf("%$suffix6%")
+                context.contentResolver.query(uri, projection, broadSelection, broadArgs, null)?.use { cursor ->
+                    val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                    val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                    while (cursor.moveToNext()) {
+                        val rawNum = if (numIdx != -1) cursor.getString(numIdx).orEmpty() else ""
+                        val numDigits = rawNum.filter(Char::isDigit)
+                        if (numDigits.endsWith(last10) || (numDigits.length >= 10 && numDigits.takeLast(10) == last10)) {
+                            val name = if (nameIdx != -1) cursor.getString(nameIdx)?.takeIf(String::isNotBlank) else null
+                            if (name != null) return name
+                        }
+                    }
+                }
+            }
         }
 
         null

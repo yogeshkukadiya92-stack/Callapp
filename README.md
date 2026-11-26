@@ -4,6 +4,10 @@ CallFlow is an offline-first native Android application for a sales calling and 
 
 Startup now routes through authentication. Development fake login and real API login share `AuthRepository`; passwords are not stored and resulting tokens are AES-GCM encrypted with an Android Keystore key before DataStore persistence.
 
+## Password reset
+
+The sign-in screen includes **Forgot password?**. Users enter their account mobile/email and open an email request to CallFlow support with the selected dashboard name. An administrator must verify identity and reset the account in its dashboard. This does not implement an automatic OTP or reset-link service; users review and send the email themselves. If no email app is installed, the dialog shows the support address.
+
 ## Build
 
 Requirements: JDK 17+, Android SDK 35, and Android Studio Ladybug or newer.

@@ -1,12 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.CallFlow" parent="android:style/Theme.Material.NoActionBar">
+    <style name="Theme.CallFlow.Base" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowBackground">#191A1E</item>
         <item name="android:colorAccent">#83C5FB</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">#191A1E</item>
+    </style>
+    <style name="Theme.CallFlow" parent="Theme.CallFlow.Base" />
+    <style name="Theme.CallFlow.Light" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">#F4F6FA</item>
+        <item name="android:colorAccent">#4F46E5</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">#F4F6FA</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+    <style name="Theme.CallFlow.Picker.Light" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#4F46E5</item>
+    </style>
+    <style name="Theme.CallFlow.Picker.Dark" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">#A5B4FC</item>
     </style>
 </resources>

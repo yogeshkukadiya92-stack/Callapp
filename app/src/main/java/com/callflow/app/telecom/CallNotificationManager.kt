@@ -44,6 +44,102 @@ class CallNotificationManager @Inject constructor(@ApplicationContext private va
         runCatching { manager.notify(NOTIFICATION_ID, notification) }
     }
 
+    fun showIncomingCallerId(identity: CallerIdentity, rawNumber: String) {
+        createChannel()
+        val displayName = identity.name?.takeIf(String::isNotBlank) ?: rawNumber.ifBlank { "Incoming Call" }
+        val subtitle = when {
+            identity.isLead -> "CRM Lead${identity.subtitle?.let { " · $it" }.orEmpty()} · $rawNumber"
+            identity.isContact -> "Saved Contact · $rawNumber"
+            else -> "Incoming call · $rawNumber"
+        }
+        val openIntent = Intent(context, com.callflow.app.MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra("incoming_phone", rawNumber)
+            identity.name?.let { putExtra("incoming_name", it) }
+            identity.leadId?.let { putExtra("target_lead_id", it) }
+        }
+        val contentPending = PendingIntent.getActivity(context, 101, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+        val notification = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(com.callflow.app.R.drawable.ic_callflow)
+            .setContentTitle(displayName)
+            .setContentText(subtitle)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setContentIntent(contentPending)
+            .setFullScreenIntent(contentPending, true)
+            .setDefaults(NotificationCompat.DEFAULT_VIBRATE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setOngoing(true)
+            .build()
+
+        runCatching { manager.notify(NOTIFICATION_ID, notification) }
+    }
+
+    fun showOutgoingCallerId(identity: CallerIdentity, rawNumber: String) {
+        createChannel()
+        val displayName = identity.name?.takeIf(String::isNotBlank) ?: rawNumber.ifBlank { "Outgoing Call" }
+        val subtitle = when {
+            identity.isLead -> "Calling CRM Lead${identity.subtitle?.let { " · $it" }.orEmpty()} · $rawNumber"
+            identity.isContact -> "Calling Saved Contact · $rawNumber"
+            else -> "Calling · $rawNumber"
+        }
+        val openIntent = Intent(context, com.callflow.app.MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra("outgoing_phone", rawNumber)
+            identity.name?.let { putExtra("outgoing_name", it) }
+            identity.leadId?.let { putExtra("target_lead_id", it) }
+        }
+        val contentPending = PendingIntent.getActivity(context, 102, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+        val notification = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(com.callflow.app.R.drawable.ic_callflow)
+            .setContentTitle(displayName)
+            .setContentText(subtitle)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setContentIntent(contentPending)
+            .setFullScreenIntent(contentPending, false)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .build()
+
+        runCatching { manager.notify(NOTIFICATION_ID, notification) }
+    }
+
+    fun showConnectedCallerId(identity: CallerIdentity, rawNumber: String) {
+        createChannel()
+        val displayName = identity.name?.takeIf(String::isNotBlank) ?: rawNumber.ifBlank { "Phone Call" }
+        val subtitle = when {
+            identity.isLead -> "In Call · CRM Lead · $rawNumber"
+            identity.isContact -> "In Call · Saved Contact · $rawNumber"
+            else -> "Call in progress · $rawNumber"
+        }
+        val openIntent = Intent(context, com.callflow.app.MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra("active_phone", rawNumber)
+            identity.name?.let { putExtra("active_name", it) }
+            identity.leadId?.let { putExtra("target_lead_id", it) }
+        }
+        val contentPending = PendingIntent.getActivity(context, 103, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+        val notification = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(com.callflow.app.R.drawable.ic_callflow)
+            .setContentTitle(displayName)
+            .setContentText(subtitle)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(contentPending)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .build()
+
+        runCatching { manager.notify(NOTIFICATION_ID, notification) }
+    }
+
     fun cancel() = manager.cancel(NOTIFICATION_ID)
     private fun action(action: String, requestCode: Int) = PendingIntent.getBroadcast(context, requestCode, Intent(context, TelecomActionReceiver::class.java).setAction(action), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     private fun createChannel() {

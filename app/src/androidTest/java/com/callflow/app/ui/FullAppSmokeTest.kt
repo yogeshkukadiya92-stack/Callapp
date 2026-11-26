@@ -22,12 +22,14 @@ class FullAppSmokeTest {
         assumeTrue(BuildConfig.APPLICATION_ID == "com.callflow.qa" && BuildConfig.USE_FAKE_BACKEND)
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
+        // Keep this fake-account smoke run offline, including auxiliary API requests.
+        context.getSharedPreferences("crm-endpoint", 0).edit()
+            .putString("url", "http://127.0.0.1:1/").putBoolean("locked", true).commit()
         fun shell(command: String) {
             instrumentation.uiAutomation.executeShellCommand(command).use { descriptor ->
                 android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).readBytes()
             }
         }
-        shell("cmd role add-role-holder android.app.role.DIALER ${context.packageName}")
         listOf("READ_PHONE_STATE", "READ_CALL_LOG", "CALL_PHONE").forEach {
             shell("pm grant ${context.packageName} android.permission.$it")
         }
@@ -57,6 +59,8 @@ class FullAppSmokeTest {
             val file = java.io.File(context.getExternalFilesDir(null), "design-$name.png")
             file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
             bitmap.recycle()
+            // Keep visual evidence after Test Orchestrator clears this isolated QA app.
+            shell("cp ${file.absolutePath} /data/local/tmp/callflow-qa-$name.png")
         }
         ActivityScenario.launch(MainActivity::class.java).use {
             compose.waitUntil(30_000) { compose.onAllNodesWithText("Analytics").fetchSemanticsNodes().isNotEmpty() }
@@ -67,10 +71,12 @@ class FullAppSmokeTest {
             compose.onNodeWithText("Missed").assertIsDisplayed()
             compose.onNodeWithTag("nav-home").performClick()
             settle()
+            capture("home-after-missed")
+            compose.onNodeWithText("Your calling overview & performance").assertIsDisplayed()
             compose.onNodeWithText("7 days").performClick()
             compose.onNodeWithText("30 days").performClick()
             compose.onNodeWithText("Today").performClick()
-            compose.onNodeWithText("DIAL", substring = true).performClick()
+            compose.onNodeWithText("Dial Pad", substring = true).performClick()
             capture("dial")
             androidx.test.espresso.Espresso.pressBack()
             settle()
@@ -81,13 +87,20 @@ class FullAppSmokeTest {
             compose.onAllNodesWithText("Tap to add note")[0].performScrollTo().performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithText("Cancel").fetchSemanticsNodes().isNotEmpty() }
             capture("post-call-note")
-            compose.onNodeWithText("Cancel").performClick()
+            compose.onNodeWithText("Call Notes & Summary").performTextInput("QA follow-up note saved from emulator")
+            androidx.test.espresso.Espresso.closeSoftKeyboard()
+            compose.onNodeWithText("Save Note").performScrollTo().performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithText("Save Note").fetchSemanticsNodes().isEmpty() }
+            compose.onNode(hasScrollAction() and SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange))
+                .performScrollToNode(hasText("QA follow-up note saved from emulator", substring = true))
+            compose.onNodeWithText("QA follow-up note saved from emulator", substring = true).assertIsDisplayed()
             capture("call-details")
             androidx.test.espresso.Espresso.pressBack()
             settle()
-            compose.onNodeWithText("Analysis", useUnmergedTree = true).performScrollTo().performClick()
+            compose.onNodeWithTag("calls-analytics-tab").performScrollTo().performClick()
             settle()
-            compose.onNodeWithText("Call analysis").assertIsDisplayed()
+            compose.onNodeWithText("Call Analytics").assertIsDisplayed()
+            compose.onNodeWithText("Outcome breakdown").assertIsDisplayed()
             capture("analysis")
             compose.onAllNodesWithText("7 days")[0].performClick()
             compose.onNodeWithTag("nav-leads").performClick()
@@ -123,13 +136,25 @@ class FullAppSmokeTest {
             settle()
             compose.onNodeWithText("Settings").performClick()
             settle()
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText("Setup health"))
             compose.onNodeWithText("Setup health").assertIsDisplayed()
             capture("settings")
             androidx.test.espresso.Espresso.pressBack()
             settle()
             compose.onNodeWithTag("nav-home").performClick()
             settle()
-            compose.onNodeWithText("Analytics").assertIsDisplayed()
+            capture("home-return")
+            compose.onNodeWithText("Your calling overview & performance").assertIsDisplayed()
+            repeat(3) {
+                compose.onNodeWithTag("nav-calls").performClick()
+                settle()
+                compose.onNodeWithTag("nav-home").performClick()
+                settle()
+                compose.onNodeWithText("Your calling overview & performance").assertIsDisplayed()
+            }
+            shell("am send-trim-memory ${context.packageName} RUNNING_CRITICAL")
+            settle()
+            compose.onNodeWithText("Your calling overview & performance").assertIsDisplayed()
         }
     }
 }

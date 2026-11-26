@@ -277,8 +277,8 @@ fun DispositionScreen(onBack: () -> Unit, onSaved: () -> Unit, onSaveNext: (Stri
     }
     fun chooseCustomDateTime() {
         val initial = (state.followUpAt ?: java.time.Instant.now().plusSeconds(3600)).atZone(ZoneId.systemDefault())
-        DatePickerDialog(context, { _, year, month, day ->
-            TimePickerDialog(context, { _, hour, minute ->
+        DatePickerDialog(com.callflow.app.ui.theme.themedDialogContext(context), { _, year, month, day ->
+            TimePickerDialog(com.callflow.app.ui.theme.themedDialogContext(context), { _, hour, minute ->
                 viewModel.scheduleAt(ZonedDateTime.of(year, month + 1, day, hour, minute, 0, 0, ZoneId.systemDefault()).toInstant())
             }, initial.hour, initial.minute, false).show()
         }, initial.year, initial.monthValue - 1, initial.dayOfMonth).apply { datePicker.minDate = System.currentTimeMillis() }.show()
@@ -300,6 +300,7 @@ fun DispositionScreen(onBack: () -> Unit, onSaved: () -> Unit, onSaveNext: (Stri
         item { PremiumCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { Text("Call notes", style = MaterialTheme.typography.titleMedium); IconButton(onClick = ::startVoiceNote) { Icon(Icons.Outlined.Mic, "Speak call note") } }
             OutlinedTextField(value = state.note, onValueChange = viewModel::note, placeholder = { Text("Add details from the conversation…") }, supportingText = { Text(if (state.selected?.requiresNote == true) "A note is required for this result" else "Optional · ${state.note.length}/500") }, minLines = 4, maxLines = 8, shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
+            CustomNoteFields(state.fieldValues, viewModel::fieldValue)
             Text("Quick templates", color = Slate, style = MaterialTheme.typography.labelMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { state.noteTemplates.forEach { suggestion -> AssistChip(onClick = { viewModel.addSuggestion(suggestion) }, label = { Text(suggestion) }) } }
         } } }
@@ -329,4 +330,40 @@ private fun openCalendarReminder(context: android.content.Context, state: Dispos
     }
     runCatching { context.startActivity(intent) }
         .onFailure { android.widget.Toast.makeText(context, "Saved. No calendar app is available.", android.widget.Toast.LENGTH_LONG).show() }
+}
+
+
+/** Salesperson's own extra detail fields; the list is editable and saved per account. */
+@Composable
+internal fun CustomNoteFields(values: Map<String, String>, onValue: (String, String) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val store = remember { com.callflow.app.data.session.CustomNoteFieldStore(context) }
+    var fields by remember { mutableStateOf(store.fields()) }
+    var editing by remember { mutableStateOf(false) }
+    var newField by remember { mutableStateOf("") }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text("Lead details", color = Slate, style = MaterialTheme.typography.labelMedium)
+        androidx.compose.material3.TextButton(onClick = { editing = !editing }) { Text(if (editing) "Done" else "Edit fields") }
+    }
+    if (editing) {
+        fields.forEach { field ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(field, Modifier.weight(1f))
+                androidx.compose.material3.TextButton(onClick = { fields = fields - field; store.save(fields); onValue(field, "") }) { Text("Remove") }
+            }
+        }
+        if (fields.size < com.callflow.app.data.session.CustomNoteFieldStore.MAX_FIELDS) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(newField, { if (it.length <= 30) newField = it }, placeholder = { Text("New field, e.g. Budget") }, singleLine = true, modifier = Modifier.weight(1f))
+            androidx.compose.material3.TextButton(onClick = {
+                val name = newField.trim()
+                if (name.isNotEmpty() && fields.none { it.equals(name, true) }) { fields = fields + name; store.save(fields) }
+                newField = ""
+            }) { Text("Add") }
+        }
+        Text("Only you see these fields.", color = Slate, style = MaterialTheme.typography.bodySmall)
+    } else {
+        fields.forEach { field ->
+            OutlinedTextField(values[field].orEmpty(), { onValue(field, it) }, label = { Text(field) }, singleLine = field != "Location", maxLines = if (field == "Location") 3 else 1, modifier = Modifier.fillMaxWidth())
+        }
+    }
 }

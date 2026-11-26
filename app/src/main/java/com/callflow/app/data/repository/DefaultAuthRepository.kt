@@ -17,6 +17,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import java.time.Instant
 import javax.inject.Inject
@@ -27,12 +28,16 @@ class DefaultAuthRepository @Inject constructor(
     private val devices: DeviceIdentityStore,
     private val dao: CallFlowDao,
     private val cursors: SyncCursorStore,
+    private val serverBackup: com.callflow.app.data.backup.ServerBackupStore,
+    private val reminders: com.callflow.app.notifications.FollowUpNotificationManager,
+    private val owners: com.callflow.app.data.session.AccountDataOwnerStore,
     @ApplicationContext private val context: Context,
 ) : AuthRepository {
-    override val session: Flow<SessionState> = store.session.map { value -> value?.takeIf { offlineSessionValid(it.offlineValidUntilEpochMillis) }?.let { SessionState.SignedIn(it.employeeName, it.employeePhone, it.deviceStatus) } ?: SessionState.SignedOut }
+    override val session: Flow<SessionState> = store.session.map { value -> owners.initializeFromSession(value); value?.takeIf { offlineSessionValid(it.offlineValidUntilEpochMillis) }?.let { SessionState.SignedIn(it.employeeName, it.employeePhone, it.deviceStatus) } ?: SessionState.SignedOut }
     override suspend fun login(identity: String, password: String): Result<Unit> = runCatching {
         require(identity.isNotBlank()) { "Enter your mobile number or email" }
         require(password.length >= 4) { "Password must contain at least 4 characters" }
+        owners.initializeFromSession(store.current())
         val stored = if (BuildConfig.USE_FAKE_BACKEND) {
             val device = devices.registrationRequest()
             StoredSession("fake-${UUID.randomUUID()}", "fake-${UUID.randomUUID()}", identity.substringBefore('@').replaceFirstChar(Char::uppercase), DeviceStatus.ACTIVE, device.installId)
@@ -43,18 +48,36 @@ class DefaultAuthRepository @Inject constructor(
             val status = parseDeviceStatus(token.status ?: legacyDevice?.status ?: "ACTIVE")
             StoredSession(token.accessToken, token.refreshToken, token.employeeName?.ifBlank { null } ?: identity.substringBefore('@'), status, token.deviceId ?: legacyDevice?.deviceId, token.mobile?.ifBlank { null }, token.accountId, parseServerTime(token.offlineValidUntil) ?: Long.MAX_VALUE)
         }
+        owners.dataLock.withLock {
         if (!BuildConfig.USE_FAKE_BACKEND) {
-            dao.clearAccountData()
+            val owner = owners.key(stored, identity)
+            if (owners.current() != owner) dao.clearAccountData()
+            owners.set(owner)
+            serverBackup.login(owner)
+            dao.retryInterruptedSyncEvents()
+            // A reinstall/new login must pull full server history, including old notes.
             cursors.clear()
         }
         store.save(stored)
+        }
+        com.callflow.app.data.backup.ServerBackupWorker.enqueue(context)
+        runCatching { reminders.reschedulePending() }
         if (!BuildConfig.USE_FAKE_BACKEND) SyncWorker.syncAfterLogin(context)
+    }
+    override suspend fun signup(name: String, workspaceName: String, email: String, password: String): Result<com.callflow.app.domain.repository.SignupResult> = runCatching {
+        check(!BuildConfig.USE_FAKE_BACKEND) { "Account creation requires the live service." }
+        val response = api.signup(com.callflow.app.data.remote.SignupRequest(name.trim(), workspaceName.trim(), email.trim().lowercase(), password))
+        when {
+            response.confirmationRequired -> com.callflow.app.domain.repository.SignupResult.EMAIL_CONFIRMATION_REQUIRED
+            response.created -> com.callflow.app.domain.repository.SignupResult.READY
+            else -> error("Account creation was not confirmed")
+        }
     }
     override suspend fun logout() {
         if (!BuildConfig.USE_FAKE_BACKEND) runCatching { api.logout() }
-        dao.clearAccountData()
+        // Keep offline work for this account; a different account is cleared at login.
         cursors.clear()
-        store.clear()
+        owners.dataLock.withLock { store.clear() }
     }
     override suspend fun refreshDeviceStatus(): Result<Unit> = runCatching {
         val current = store.session.first() ?: error("Session expired")

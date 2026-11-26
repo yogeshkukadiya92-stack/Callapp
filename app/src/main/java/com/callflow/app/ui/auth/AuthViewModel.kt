@@ -42,7 +42,15 @@ class LoginViewModel @Inject constructor(private val repository: AuthRepository)
         if (current.identity.isBlank()) { state.value = current.copy(error = "Enter your Sales Access mobile number or email."); return }
         if (current.password.length < 4) { state.value = current.copy(error = "Enter your password (minimum 4 characters)."); return }
         state.value = current.copy(loading = true, error = null)
-        viewModelScope.launch { repository.login(current.identity.trim(), current.password).onFailure { state.value = state.value.copy(loading = false, error = loginErrorMessage(it)) } }
+        viewModelScope.launch {
+            repository.login(current.identity.trim(), current.password).fold(
+                onSuccess = {
+                    // This ViewModel survives sign-out because it belongs to the activity.
+                    state.value = LoginUiState(identity = current.identity.trim())
+                },
+                onFailure = { state.value = state.value.copy(loading = false, error = loginErrorMessage(it)) },
+            )
+        }
     }
 }
 
@@ -50,13 +58,17 @@ internal fun loginErrorMessage(error: Throwable): String = when (error) {
     is HttpException -> when (error.code()) {
         400 -> "Please check the mobile/email and password format."
         401 -> "Mobile/email or password is incorrect."
-        403 -> "Your Sales Access account or this device is not approved."
+        403 -> "Confirm your email if you just signed up. Otherwise contact support about account or device access."
         404 -> "CallFlow login service is unavailable. Please contact support."
         429 -> "Too many sign-in attempts. Please wait and try again."
-        in 500..599 -> "Coach For Life server is temporarily unavailable. Please try again."
+        in 500..599 -> "Dashboard server is temporarily unavailable. Please try again."
         else -> "Sign in could not be completed. Please try again."
     }
-    is IOException -> "Could not connect. Check your internet and try again."
+    is java.net.UnknownHostException -> "Could not find the dashboard server. Try Wi-Fi or mobile data. If it continues, contact support to check the dashboard address and DNS."
+    is javax.net.ssl.SSLException -> "Could not establish a secure connection. Check your phone's automatic date and time. If it continues, contact support."
+    is java.net.SocketTimeoutException -> "The dashboard took too long to respond. Please try again or switch between Wi-Fi and mobile data."
+    is java.net.ConnectException -> "Could not reach the dashboard server. Try another network. If it continues, contact support."
+    is IOException -> "The connection to the dashboard was interrupted. Try again or switch between Wi-Fi and mobile data."
     is IllegalArgumentException -> error.message ?: "Check the sign-in details and try again."
     else -> "Sign in could not be completed. Please try again."
 }

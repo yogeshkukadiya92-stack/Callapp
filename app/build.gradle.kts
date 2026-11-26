@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -8,14 +10,14 @@ plugins {
 
 android {
     namespace = "com.callflow.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = providers.gradleProperty("callflow.applicationId").orElse("com.callflow.app").get()
         minSdk = 26
-        targetSdk = 35
-        versionCode = 17
-        versionName = "1.12.0"
+        targetSdk = 36
+        versionCode = 31
+        versionName = "1.16.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         testInstrumentationRunnerArguments["clearPackageData"] = "true"
         vectorDrawables.useSupportLibrary = true
@@ -31,8 +33,19 @@ android {
         compose = true
         buildConfig = true
     }
+    val uploadSigningFile = providers.gradleProperty("callflow.signingProperties").orNull?.let(::file)
+    if (uploadSigningFile != null) {
+        val credentials = Properties().apply { uploadSigningFile.inputStream().use { load(it) } }
+        signingConfigs.create("upload") {
+            storeFile = file(credentials.getProperty("storeFile"))
+            storePassword = credentials.getProperty("storePassword")
+            keyAlias = credentials.getProperty("keyAlias")
+            keyPassword = credentials.getProperty("keyPassword")
+        }
+    }
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("upload")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -40,6 +53,13 @@ android {
                 "proguard-rules.pro",
             )
         }
+    }
+    // Shrunk distribution build, signed with the same key as previously supplied APKs so updates preserve data.
+    buildTypes.create("lite") {
+        initWith(buildTypes.getByName("release"))
+        signingConfig = signingConfigs.getByName("debug")
+        isDebuggable = false
+        matchingFallbacks += "release"
     }
     packaging.resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     testOptions.unitTests.isIncludeAndroidResources = true
@@ -75,16 +95,13 @@ dependencies {
 
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
-    implementation("androidx.room:room-paging:2.6.1")
     ksp("androidx.room:room-compiler:2.6.1")
-    implementation("androidx.paging:paging-compose:3.3.5")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 
     implementation("com.squareup.retrofit2:retrofit:2.11.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
-    implementation("com.squareup.moshi:moshi-kotlin:1.15.1")
+    implementation("com.squareup.moshi:moshi:1.15.1")
     ksp("com.squareup.moshi:moshi-kotlin-codegen:1.15.1")
     implementation("com.squareup.retrofit2:converter-moshi:2.11.0")
 

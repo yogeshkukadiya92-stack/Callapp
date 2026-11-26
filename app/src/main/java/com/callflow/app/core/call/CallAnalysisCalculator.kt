@@ -25,28 +25,50 @@ data class CallAnalysis(
 
 object CallAnalysisCalculator {
     fun calculate(calls: List<CallRecord>, zoneId: ZoneId = ZoneId.systemDefault()): CallAnalysis {
-        val connected = calls.filter { it.answeredAt != null }
-        val durations = connected.mapNotNull { call ->
-            val answeredAt = call.answeredAt ?: return@mapNotNull null
-            val endedAt = call.endedAt ?: return@mapNotNull null
-            Duration.between(answeredAt, endedAt).seconds.coerceAtLeast(0)
+        var connected = 0
+        var incoming = 0
+        var missed = 0
+        var notConnected = 0
+        var totalTalkTime = 0L
+        var completedDurations = 0
+        var longest = 0L
+        val uniqueNumbers = HashSet<String>()
+        val callsByHour = IntArray(24)
+        for (call in calls) {
+            if (call.direction == CallDirection.INCOMING) incoming++
+            if (call.answeredAt != null) {
+                connected++
+                call.endedAt?.let { end ->
+                    val seconds = Duration.between(call.answeredAt, end).seconds.coerceAtLeast(0)
+                    totalTalkTime += seconds
+                    completedDurations++
+                    longest = maxOf(longest, seconds)
+                }
+            }
+            when (call.status) {
+                CallStatus.MISSED -> missed++
+                CallStatus.NOT_CONNECTED -> notConnected++
+                else -> Unit
+            }
+            if (call.phone.isNotBlank()) uniqueNumbers.add(call.phone)
+            callsByHour[call.startedAt.atZone(zoneId).hour]++
         }
-        val totalTalkTime = durations.sum()
-        val callsByHour = calls.groupingBy { it.startedAt.atZone(zoneId).hour }.eachCount()
+        // First maximum preserves the existing earliest-hour tie break.
+        val peakHour = if (calls.isEmpty()) null else callsByHour.indices.maxByOrNull { callsByHour[it] }
         return CallAnalysis(
             totalCalls = calls.size,
-            connectedCalls = connected.size,
-            connectionRatePercent = if (calls.isEmpty()) 0 else (connected.size * 100f / calls.size).toInt(),
+            connectedCalls = connected,
+            connectionRatePercent = if (calls.isEmpty()) 0 else (connected * 100f / calls.size).toInt(),
             totalTalkTimeSeconds = totalTalkTime,
-            averageTalkTimeSeconds = if (durations.isEmpty()) 0 else totalTalkTime / durations.size,
-            missedCalls = calls.count { it.status == CallStatus.MISSED },
-            notConnectedCalls = calls.count { it.status == CallStatus.NOT_CONNECTED },
-            incomingCalls = calls.count { it.direction == CallDirection.INCOMING },
-            outgoingCalls = calls.count { it.direction == CallDirection.OUTGOING },
-            uniqueNumbers = calls.map(CallRecord::phone).filter(String::isNotBlank).distinct().size,
-            longestTalkTimeSeconds = durations.maxOrNull() ?: 0,
-            peakHour = callsByHour.maxWithOrNull(compareBy<Map.Entry<Int, Int>> { it.value }.thenByDescending { it.key })?.key,
-            peakHourCalls = callsByHour.values.maxOrNull() ?: 0,
+            averageTalkTimeSeconds = if (completedDurations == 0) 0 else totalTalkTime / completedDurations,
+            missedCalls = missed,
+            notConnectedCalls = notConnected,
+            incomingCalls = incoming,
+            outgoingCalls = calls.size - incoming,
+            uniqueNumbers = uniqueNumbers.size,
+            longestTalkTimeSeconds = longest,
+            peakHour = peakHour,
+            peakHourCalls = peakHour?.let { callsByHour[it] } ?: 0,
         )
     }
 }

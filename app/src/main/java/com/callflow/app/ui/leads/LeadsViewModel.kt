@@ -23,13 +23,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.Dispatchers
 import java.time.LocalDate
 import java.time.ZoneId
 import javax.inject.Inject
+import com.callflow.app.core.model.CallRecord
 
 data class LeadsUiState(
     val statusOptions: List<IntroductionStatusDto> = defaultIntroductionStatuses(),
@@ -45,6 +49,9 @@ data class LeadsUiState(
     val totalLeads: Int = 0,
     val newLeads: Int = 0,
     val stageCounts: Map<String, Int> = emptyMap(),
+    val callStatusFilters: List<Pair<String, String>> = callStatusOptions(emptyList(), emptyList()),
+    val statusFilterCounts: Map<String, Int> = emptyMap(),
+    val latestCallOutcomes: Map<String, com.callflow.app.data.local.LeadCallOutcome> = emptyMap(),
     val startDate: LocalDate? = null,
     val endDate: LocalDate? = null,
     val dateMode: LeadDateMode = LeadDateMode.NONE,
@@ -65,7 +72,7 @@ data class LeadsUiState(
     val overdue: Int = 0,
 )
 
-enum class LeadDateMode { NONE, TODAY, CUSTOM }
+enum class LeadDateMode { NONE, TODAY, YESTERDAY, CUSTOM }
 
 private data class LeadFilters(
     val session: String = "ALL",
@@ -86,7 +93,21 @@ private data class LeadFilters(
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class LeadsViewModel @Inject constructor(repository: LeadRepository, prioritize: PrioritizeCallingQueue, private val api: CallFlowApi) : ViewModel() {
+class LeadsViewModel @Inject constructor(repository: LeadRepository, prioritize: PrioritizeCallingQueue, private val api: CallFlowApi, private val callRepository: com.callflow.app.data.repository.OfflineCallRepository) : ViewModel() {
+    val manualCallSaving = MutableStateFlow(false)
+    val manualCallError = MutableStateFlow<String?>(null)
+    fun clearManualCallError() { manualCallError.value = null }
+    fun recordExternalCall(lead: Lead, status: com.callflow.app.core.model.DispositionOption, note: String, followUpAt: java.time.Instant?, onSaved: () -> Unit) {
+        if (manualCallSaving.value) return
+        manualCallSaving.value = true
+        manualCallError.value = null
+        viewModelScope.launch {
+            callRepository.recordExternalCall(lead, status, note, followUpAt).fold(
+                onSuccess = { manualCallSaving.value = false; onSaved() },
+                onFailure = { manualCallSaving.value = false; manualCallError.value = it.message ?: "Could not save call update. Please retry." },
+            )
+        }
+    }
     private val statusOptions = MutableStateFlow(defaultIntroductionStatuses())
     private val invitations = MutableStateFlow<List<IntroductionInvitationDto>>(emptyList())
     private val invitationError = MutableStateFlow<String?>(null)
@@ -99,22 +120,20 @@ class LeadsViewModel @Inject constructor(repository: LeadRepository, prioritize:
     fun setSession(value: String) { filters.value = filters.value.copy(session = value) }
     fun setConfirmation(value: String) { filters.value = filters.value.copy(confirmation = value) }
     private val query = MutableStateFlow("")
+    // Text input must update immediately; only expensive result filtering is debounced.
+    val searchQuery: StateFlow<String> = query.asStateFlow()
     private val filters = MutableStateFlow(LeadFilters())
-    val state: StateFlow<LeadsUiState> = combine(repository.observeAllAssignedLeads(), repository.observeCallStats(), query.debounce(180), filters, invitationState) { source, callStats, q, filter, invitationData ->
+    private val leadStatusSource = combine(repository.observeAllAssignedLeads(), callRepository.observeLatestLeadCallOutcomes(), callRepository.observeDispositions()) { leads, outcomes, dispositions ->
+        Triple(leads, outcomes.associateBy { it.leadId }, callStatusOptions(dispositions, outcomes))
+    }
+    val state: StateFlow<LeadsUiState> = combine(leadStatusSource, repository.observeCallStats(), query.debounce(180), filters, invitationState) { leadData, callStats, q, filter, invitationData ->
+        val (source, outcomes, callFilters) = leadData
         val (invites, inviteError, options) = invitationData
         val prioritized = prioritize(source) + source.filter(Lead::doNotCall).sortedByDescending(Lead::updatedAt)
         val filtered = prioritized.asSequence()
             .filter { lead -> q.isBlank() || listOf(lead.name, lead.displayPhone, lead.company.orEmpty(), lead.city.orEmpty(), lead.campaignId.orEmpty(), lead.quality.orEmpty(), lead.score.toString()).any { it.contains(q, ignoreCase = true) } }
-            .filter { lead ->
-                val date = lead.updatedAt.atZone(ZoneId.systemDefault()).toLocalDate()
-                (filter.startDate == null || !date.isBefore(filter.startDate)) && (filter.endDate == null || !date.isAfter(filter.endDate))
-            }
-            .filter { lead -> when (filter.stage) {
-                "ALL" -> true
-                "NEW" -> lead.isNew()
-                "OLD" -> !lead.isNew()
-                else -> lead.stageId.equals(filter.stage, ignoreCase = true)
-            } }
+            .filter { lead -> matchesLeadStatusDate(lead, outcomes[lead.id], filter.stage, filter.startDate, filter.endDate) }
+            .filter { lead -> matchesLeadStatus(lead, outcomes[lead.id], filter.stage) }
             .filter { lead -> matchesIntroductionInvitation(lead.id, invites, filter.session, filter.confirmation) }
             .filter { filter.source == "ALL" || it.campaignId.equals(filter.source, true) }
             .filter { filter.quality == "ALL" || it.quality.equals(filter.quality, true) }
@@ -136,16 +155,20 @@ class LeadsViewModel @Inject constructor(repository: LeadRepository, prioritize:
             (if (filter.dateMode != LeadDateMode.NONE) 1 else 0) + (if (filter.sort != "PRIORITY") 1 else 0)
         val todayStart = java.time.Instant.now().atZone(ZoneId.systemDefault()).toLocalDate().atStartOfDay(ZoneId.systemDefault()).toInstant()
         LeadsUiState(
+            callStatusFilters = callFilters, latestCallOutcomes = outcomes,
+            statusFilterCounts = (listOf("ALL", "NEW", "OLD") + source.map { it.stageId } + callFilters.map { it.first }).distinct().associateWith { selected ->
+                source.count { lead -> matchesLeadStatus(lead, outcomes[lead.id], selected) && matchesLeadStatusDate(lead, outcomes[lead.id], selected, filter.startDate, filter.endDate) }
+            },
             statusOptions = options, invitations = invites, selectedSession = filter.session, selectedConfirmation = filter.confirmation, invitationError = inviteError,
             confirmedCount = confirmedIntroductionLeadCount(filtered.map { it.id }, invites, options, filter.session),
-            query = q, selectedFilter = filter.stage, leads = filtered.take(100), matchingLeadCount = filtered.size, totalLeads = source.size, newLeads = source.count(Lead::isNew), stageCounts = source.groupingBy { it.stageId }.eachCount(),
+            query = q, selectedFilter = filter.stage, leads = filtered.take(500), matchingLeadCount = filtered.size, totalLeads = source.size, newLeads = source.count(Lead::isNew), stageCounts = source.groupingBy { it.stageId }.eachCount(),
             startDate = filter.startDate, endDate = filter.endDate, dateMode = filter.dateMode, selectedSource = filter.source, selectedQuality = filter.quality, selectedCity = filter.city,
             selectedScore = filter.score, selectedCallability = filter.callability, selectedDuplicates = filter.duplicates, selectedContactStatus = filter.contactStatus, selectedSort = filter.sort,
             sources = source.mapNotNull(Lead::campaignId).filter(String::isNotBlank).distinct().sorted(), qualities = source.mapNotNull(Lead::quality).filter(String::isNotBlank).distinct().sorted(),
             cities = source.mapNotNull(Lead::city).filter(String::isNotBlank).distinct().sorted(), activeFilterCount = activeCount, contactStats = callStats,
             neverContacted = source.count { (callStats[it.id]?.attempts ?: 0) == 0 }, overdue = source.count { it.nextFollowUpAt?.isBefore(todayStart) == true },
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LeadsUiState())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), LeadsUiState())
     fun setQuery(value: String) { query.value = value }
     fun setFilter(value: String) { filters.value = filters.value.copy(stage = value) }
     fun setSource(value: String) { filters.value = filters.value.copy(source = value) }
@@ -158,6 +181,10 @@ class LeadsViewModel @Inject constructor(repository: LeadRepository, prioritize:
     fun setSort(value: String) { filters.value = filters.value.copy(sort = value) }
     fun setTodayDateFilter(today: LocalDate = LocalDate.now()) {
         filters.value = filters.value.copy(startDate = today, endDate = today, dateMode = LeadDateMode.TODAY)
+    }
+    fun setYesterdayDateFilter(today: LocalDate = LocalDate.now()) {
+        val yesterday = today.minusDays(1)
+        filters.value = filters.value.copy(startDate = yesterday, endDate = yesterday, dateMode = LeadDateMode.YESTERDAY)
     }
     fun setCustomDateRange(startDate: LocalDate, endDate: LocalDate) {
         val (from, to) = normalizedDateRange(startDate, endDate)
@@ -189,7 +216,7 @@ private fun Lead.matchesContactStatus(filter: String, stats: LeadCallStats?, now
 internal fun filterLeadsByDate(leads: List<Lead>, startDate: LocalDate?, endDate: LocalDate?, zoneId: ZoneId = ZoneId.systemDefault()): List<Lead> {
     if (startDate == null && endDate == null) return leads
     return leads.filter { lead ->
-        val date = lead.updatedAt.atZone(zoneId).toLocalDate()
+        val date = (lead.createdAt ?: lead.updatedAt).atZone(zoneId).toLocalDate()
         (startDate == null || !date.isBefore(startDate)) && (endDate == null || !date.isAfter(endDate))
     }
 }
@@ -211,6 +238,8 @@ data class LeadDetailUiState(
     val pendingHandover: Boolean = false,
     val handoverSaving: Boolean = false,
     val handoverError: String? = null,
+    val noteSaving: Boolean = false,
+    val noteError: String? = null,
 )
 
 @HiltViewModel
@@ -220,21 +249,23 @@ class LeadDetailViewModel @Inject constructor(savedStateHandle: SavedStateHandle
     private val engagementAttempted = MutableStateFlow(false)
     private val handoverSaving = MutableStateFlow(false)
     private val handoverError = MutableStateFlow<String?>(null)
+    private val noteSaving = MutableStateFlow(false)
+    private val noteError = MutableStateFlow<String?>(null)
     private val baseState = combine(repository.observeLead(id), repository.observeTimeline(id), repository.observeCallStats(id), engagement, engagementAttempted) { lead, timeline, stats, config, attempted ->
         val latestHandover = timeline.filter { it.title == "Lead handover" }.maxByOrNull(TimelineItem::occurredAt)
         val latestAck = timeline.filter { it.title == "Handover accepted" }.maxByOrNull(TimelineItem::occurredAt)
         LeadDetailUiState(lead = lead, timeline = timeline, stats = stats, engagement = config, loading = false, engagementLoading = !attempted, pendingHandover = latestHandover != null && (latestAck == null || latestAck.occurredAt.isBefore(latestHandover.occurredAt)))
     }
-    private val detailState = combine(baseState, handoverSaving, handoverError) { base, saving, error ->
-        base.copy(handoverSaving = saving, handoverError = error)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LeadDetailUiState())
+    private val detailState = combine(baseState, handoverSaving, handoverError, noteSaving, noteError) { base, saving, error, nSaving, nError ->
+        base.copy(handoverSaving = saving, handoverError = error, noteSaving = nSaving, noteError = nError)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), LeadDetailUiState())
     private val statusOptions = MutableStateFlow(defaultIntroductionStatuses())
     private val invitations = MutableStateFlow<List<IntroductionInvitationDto>>(emptyList())
     private val invitationError = MutableStateFlow<String?>(null)
     private val confirmationSaving = MutableStateFlow(false)
     val state = combine(detailState, invitations, invitationError, confirmationSaving, statusOptions) { base, rows, error, saving, options ->
         base.copy(statusOptions = options, invitations = rows, invitationError = error, confirmationSaving = saving)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LeadDetailUiState())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), LeadDetailUiState())
     init { refreshEngagement(); refreshInvitations() }
     fun refreshInvitations() { viewModelScope.launch {
         runCatching { api.introductionInvitations() }.onSuccess { statusOptions.value = it.statusOptions; invitations.value = it.invitations.filter { row -> row.leadId == id }; invitationError.value = null }
@@ -257,6 +288,24 @@ class LeadDetailViewModel @Inject constructor(savedStateHandle: SavedStateHandle
         handoverError.value = null
         viewModelScope.launch { repository.acknowledgeHandover(id).fold(onSuccess = { handoverSaving.value = false }, onFailure = { handoverSaving.value = false; handoverError.value = it.message ?: "Could not confirm handover" }) }
     }
+    fun addNote(body: String, onDone: () -> Unit = {}) {
+        val clean = body.trim()
+        if (clean.isBlank() || noteSaving.value) return
+        noteSaving.value = true
+        noteError.value = null
+        viewModelScope.launch {
+            repository.addNote(id, clean).fold(
+                onSuccess = {
+                    noteSaving.value = false
+                    onDone()
+                },
+                onFailure = {
+                    noteSaving.value = false
+                    noteError.value = it.message ?: "Could not save note"
+                }
+            )
+        }
+    }
 }
 
 internal fun matchesIntroductionInvitation(leadId: String, invitations: List<IntroductionInvitationDto>, session: String, status: String): Boolean =
@@ -272,4 +321,18 @@ internal fun confirmedIntroductionLeadCount(leadIds: List<String>, invitations: 
     val confirmedStatuses = options.filter { it.isConfirmed }.map { it.id }.toSet()
     val confirmedLeads = invitations.filter { (session == "ALL" || it.sessionId == session) && it.status in confirmedStatuses }.map { it.leadId }.toSet()
     return leadIds.distinct().count { it in confirmedLeads }
+}
+
+
+internal fun importedContactsInRange(
+    calls: List<CallRecord>, start: LocalDate?, end: LocalDate?, query: String,
+    visiblePhones: Set<String>, zone: ZoneId = ZoneId.systemDefault(),
+): List<CallRecord> {
+    if (start == null || end == null) return emptyList()
+    val digits = query.filter(Char::isDigit)
+    return calls.asSequence().filter { call ->
+        call.startedAt.atZone(zone).toLocalDate() in start..end &&
+            call.phone.takeLast(10) !in visiblePhones &&
+            (query.isBlank() || (digits.isNotEmpty() && digits.length == query.count { it.isLetterOrDigit() } && call.phone.contains(digits)))
+    }.sortedByDescending { it.startedAt }.distinctBy { it.phone.takeLast(10) }.toList()
 }

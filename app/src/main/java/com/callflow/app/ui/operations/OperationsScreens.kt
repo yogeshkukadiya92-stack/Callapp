@@ -21,6 +21,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.testTag
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyRow
@@ -106,8 +110,16 @@ import com.callflow.app.reports.ReportExporter
 
 private val formatter = DateTimeFormatter.ofPattern("dd MMM, HH:mm").withZone(ZoneId.systemDefault())
 
-@Composable fun CallsScreen(initialFilter: String = "All", initialDirectionFilter: String = "All directions", initialRange: String = "7 days", uniqueOnly: Boolean = false, onDialNumber: () -> Unit = {}, onOpenCall: (String) -> Unit = {}, onAddNote: (String) -> Unit = onOpenCall, viewModel: CallsViewModel = hiltViewModel()) {
-    val calls by viewModel.calls.collectAsStateWithLifecycle()
+@Composable fun CallsScreen(initialFilter: String = "All", initialDirectionFilter: String = "All directions", initialRange: String = "7 days", uniqueOnly: Boolean = false, onDialNumber: () -> Unit = {}, onOpenCall: (String) -> Unit = {}, onAddNote: (String) -> Unit = onOpenCall, viewModel: CallsViewModel = hiltViewModel(), initialFromDate: LocalDate? = null, initialToDate: LocalDate? = null) {
+    val allCalls by viewModel.calls.collectAsStateWithLifecycle()
+    val selectedSyncSimSlot by viewModel.selectedSimSlot.collectAsStateWithLifecycle()
+    val calls = remember(allCalls, selectedSyncSimSlot) {
+        when (selectedSyncSimSlot) {
+            null -> emptyList()
+            0 -> allCalls
+            else -> allCalls.filter { it.simSlot == selectedSyncSimSlot }
+        }
+    }
     val refreshingCallHistory by viewModel.refreshingCallHistory.collectAsStateWithLifecycle()
     val leadNames by viewModel.leadNames.collectAsStateWithLifecycle()
     val contactNames by viewModel.contactNames.collectAsStateWithLifecycle()
@@ -120,37 +132,59 @@ private val formatter = DateTimeFormatter.ofPattern("dd MMM, HH:mm").withZone(Zo
     var simFilter by remember { mutableStateOf("All SIMs") }
     var directionFilter by remember(initialDirectionFilter) { mutableStateOf(initialDirectionFilter) }
     var durationFilter by remember { mutableStateOf("Any duration") }
-    var fromDate by remember { mutableStateOf<LocalDate?>(null) }
-    var toDate by remember { mutableStateOf<LocalDate?>(null) }
+    var fromDate by remember(initialFromDate) { mutableStateOf(initialFromDate) }
+    var toDate by remember(initialToDate) { mutableStateOf(initialToDate) }
+    var hasCallLogPermission by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED) }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        hasCallLogPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
         com.callflow.app.sync.SyncWorker.syncNow(context)
     }
-    val hasCallLogPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
     LaunchedEffect(hasCallLogPermission) {
         if (hasCallLogPermission) viewModel.refreshCallHistory()
     }
     val rangeStart = remember(range) {
-        val days = when (range) { "Today" -> 1L; "30 days" -> 30L; "Custom" -> null; else -> 7L }
+        val days = when (range) { "Today" -> 1L; "30 days" -> 30L; "Custom", "All time" -> null; else -> 7L }
         days?.let { LocalDate.now().minusDays(it - 1).atStartOfDay(ZoneId.systemDefault()).toInstant() } ?: Instant.EPOCH
     }
     val simOptions = remember(calls) { listOf("All SIMs") + calls.map { it.simDisplay() }.distinct().sorted() }
-    val matchingCalls = calls.filter { call ->
-        val localDay = call.startedAt.atZone(ZoneId.systemDefault()).toLocalDate()
-        val seconds = call.talkSeconds()
+    val matchingCalls = remember(calls, rangeStart, range, fromDate, toDate, filter, query, leadNames, contactNames, simFilter, directionFilter, durationFilter) { calls.filter { call ->
+        if (call.startedAt < rangeStart) return@filter false
+        val localDay = if (range == "Custom") call.startedAt.atZone(ZoneId.systemDefault()).toLocalDate() else null
+        val seconds = if (durationFilter == "Any duration") 0L else call.talkSeconds()
         val selectedFrom = fromDate
         val selectedTo = toDate
-        call.startedAt >= rangeStart && (range != "Custom" || (selectedFrom == null || localDay >= selectedFrom) && (selectedTo == null || localDay <= selectedTo)) &&
+        call.startedAt >= rangeStart && (range != "Custom" || (selectedFrom == null || localDay!! >= selectedFrom) && (selectedTo == null || localDay!! <= selectedTo)) &&
             (filter == "All" || filter == "Connected" && call.status == CallStatus.CONNECTED || filter == "Missed" && call.status == CallStatus.MISSED || filter == "Not connected" && call.status == CallStatus.NOT_CONNECTED || filter == "Unmatched" && call.leadId == null) &&
             (call.phone.contains(query, ignoreCase = true) || call.leadId?.let(leadNames::get)?.contains(query, ignoreCase = true) == true || contactNames[call.phone]?.contains(query, ignoreCase = true) == true) && (simFilter == "All SIMs" || call.simDisplay() == simFilter) &&
             (directionFilter == "All directions" || call.direction.name.equals(directionFilter, true)) &&
             (durationFilter == "Any duration" || durationFilter == "Under 1 min" && seconds in 1..59 || durationFilter == "1–5 min" && seconds in 60..300 || durationFilter == "5+ min" && seconds > 300 || durationFilter == "No talk" && seconds == 0L)
-    }
-    val visibleCalls = if (uniqueOnly) matchingCalls.distinctBy { it.phone } else matchingCalls
+    } }
+    val visibleCalls = remember(matchingCalls, uniqueOnly) { if (uniqueOnly) matchingCalls.distinctBy { it.phone } else matchingCalls }
     val analysis = remember(visibleCalls) { CallAnalysisCalculator.calculate(visibleCalls) }
-    val hourlyCalls = remember(visibleCalls) { (9..20 step 2).map { hour -> visibleCalls.count { it.startedAt.atZone(ZoneId.systemDefault()).hour in hour until hour + 2 }.toFloat() } }
-    val dailyCalls = remember(visibleCalls, range) {
-        val days = when (range) { "Today" -> 1; "30 days" -> 30; else -> 7 }
-        (days - 1 downTo 0).map { offset -> val date = LocalDate.now().minusDays(offset.toLong()); visibleCalls.count { it.startedAt.atZone(ZoneId.systemDefault()).toLocalDate() == date }.toFloat() }
+    // Charts are needed only on the Analytics tab; bucket calls in one pass.
+    val hourlyCalls = remember(visibleCalls, showAnalysis) {
+        if (!showAnalysis) emptyList() else {
+            val buckets = IntArray(6)
+            val zone = ZoneId.systemDefault()
+            visibleCalls.forEach { call ->
+                val hour = call.startedAt.atZone(zone).hour
+                if (hour in 9..20) buckets[(hour - 9) / 2]++
+            }
+            buckets.map(Int::toFloat)
+        }
+    }
+    val dailyCalls = remember(visibleCalls, range, showAnalysis) {
+        if (!showAnalysis) emptyList() else {
+            val days = when (range) { "Today" -> 1; "30 days" -> 30; else -> 7 }
+            val buckets = IntArray(days)
+            val today = LocalDate.now()
+            val zone = ZoneId.systemDefault()
+            visibleCalls.forEach { call ->
+                val offset = java.time.temporal.ChronoUnit.DAYS.between(call.startedAt.atZone(zone).toLocalDate(), today).toInt()
+                if (offset in 0 until days) buckets[days - 1 - offset]++
+            }
+            buckets.map(Int::toFloat)
+        }
     }
     val dailyLabels = remember(range) {
         when (range) {
@@ -159,11 +193,13 @@ private val formatter = DateTimeFormatter.ofPattern("dd MMM, HH:mm").withZone(Zo
             else -> (6 downTo 0).map { LocalDate.now().minusDays(it.toLong()).dayOfWeek.name.take(1) }
         }
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val historyListState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    LazyColumn(Modifier.fillMaxSize(), state = historyListState, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Call History", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(if (showAnalysis) "Call Analytics" else "Call History", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text("Your conversations, in one place", color = Slate, style = MaterialTheme.typography.labelSmall)
                 }
                 FilledTonalButton(
@@ -186,7 +222,7 @@ private val formatter = DateTimeFormatter.ofPattern("dd MMM, HH:mm").withZone(Zo
                     .padding(3.dp)
             ) {
                 Surface(
-                    onClick = { showAnalysis = false },
+                    onClick = { showAnalysis = false; scope.launch { historyListState.scrollToItem(0) } },
                     shape = RoundedCornerShape(10.dp),
                     color = if (!showAnalysis) Indigo else Color.Transparent,
                     modifier = Modifier.weight(1f).height(34.dp)
@@ -195,22 +231,22 @@ private val formatter = DateTimeFormatter.ofPattern("dd MMM, HH:mm").withZone(Zo
                         Text(
                             "Calls History",
                             fontWeight = if (!showAnalysis) FontWeight.Bold else FontWeight.Medium,
-                            color = if (!showAnalysis) Color.White else Slate,
+                            color = if (!showAnalysis) MaterialTheme.colorScheme.onPrimary else Slate,
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
                 }
                 Surface(
-                    onClick = { showAnalysis = true },
+                    onClick = { showAnalysis = true; scope.launch { historyListState.scrollToItem(0) } },
                     shape = RoundedCornerShape(10.dp),
                     color = if (showAnalysis) Indigo else Color.Transparent,
-                    modifier = Modifier.weight(1f).height(34.dp)
+                    modifier = Modifier.weight(1f).height(34.dp).testTag("calls-analytics-tab")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             "Analytics",
                             fontWeight = if (showAnalysis) FontWeight.Bold else FontWeight.Medium,
-                            color = if (showAnalysis) Color.White else Slate,
+                            color = if (showAnalysis) MaterialTheme.colorScheme.onPrimary else Slate,
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
@@ -219,7 +255,7 @@ private val formatter = DateTimeFormatter.ofPattern("dd MMM, HH:mm").withZone(Zo
         }
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                items(listOf("Today", "7 days", "30 days", "Custom")) { value ->
+                items(listOf("Today", "7 days", "30 days", "Custom", "All time")) { value ->
                     FilterChip(
                         selected = range == value,
                         onClick = { range = value },
@@ -336,6 +372,8 @@ private val formatter = DateTimeFormatter.ofPattern("dd MMM, HH:mm").withZone(Zo
                                 val permissions = buildList {
                                     add(Manifest.permission.READ_CALL_LOG)
                                     add(Manifest.permission.READ_PHONE_STATE)
+                                    add(Manifest.permission.READ_CONTACTS)
+                                    add(Manifest.permission.CALL_PHONE)
                                     if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
                                 }.toTypedArray()
                                 permissionLauncher.launch(permissions)
@@ -370,13 +408,39 @@ private val formatter = DateTimeFormatter.ofPattern("dd MMM, HH:mm").withZone(Zo
                         Text(callerTitle, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         if (callerTitle != call.phone) Text(call.phone, color = Slate, style = MaterialTheme.typography.bodySmall)
                         Text(call.direction.name.lowercase().replaceFirstChar(Char::uppercase), color = Slate, style = MaterialTheme.typography.labelSmall)
-                        Row(
-                            Modifier.padding(top = 4.dp).clickable { onAddNote(call.id) }.padding(vertical = 3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Outlined.Description, null, Modifier.size(15.dp), tint = Slate)
-                            Text("Tap to add note", color = Slate, style = MaterialTheme.typography.labelSmall)
+                        val latestNote by remember(call.id) { viewModel.observeLatestCallNotePreview(call.id) }.collectAsStateWithLifecycle(initialValue = null)
+                        val noteText = latestNote
+                        if (!noteText.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                border = BorderStroke(1.dp, Indigo.copy(alpha = 0.25f)),
+                                modifier = Modifier.padding(top = 4.dp).clickable { onAddNote(call.id) },
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Description, null, Modifier.size(13.dp), tint = Indigo)
+                                    Text(
+                                        text = noteText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(
+                                Modifier.padding(top = 4.dp).clickable { onAddNote(call.id) }.padding(vertical = 3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Outlined.Description, null, Modifier.size(15.dp), tint = Slate)
+                                Text("Tap to add note", color = Slate, style = MaterialTheme.typography.labelSmall)
+                            }
                         }
                     }
                     Column(horizontalAlignment = Alignment.End) {
@@ -418,7 +482,7 @@ private fun AnalysisSummaryRow(label: String, value: String) {
 }
 
 private fun showCallDatePicker(context: android.content.Context, initial: LocalDate, onSelected: (LocalDate) -> Unit) {
-    DatePickerDialog(context, { _, year, month, day -> onSelected(LocalDate.of(year, month + 1, day)) }, initial.year, initial.monthValue - 1, initial.dayOfMonth).show()
+    DatePickerDialog(com.callflow.app.ui.theme.themedDialogContext(context), { _, year, month, day -> onSelected(LocalDate.of(year, month + 1, day)) }, initial.year, initial.monthValue - 1, initial.dayOfMonth).show()
 }
 
 private fun com.callflow.app.core.model.CallRecord.talkSeconds(): Long = answeredAt?.let { start -> endedAt?.epochSecond?.minus(start.epochSecond) }?.coerceAtLeast(0) ?: 0
@@ -581,6 +645,7 @@ internal fun formatDuration(seconds: Long): String {
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable fun FollowUpsScreen(onOpenLead: (String) -> Unit, onCallLead: (String) -> Unit, viewModel: FollowUpsViewModel = hiltViewModel()) {
     val values by viewModel.followUps.collectAsStateWithLifecycle()
+    val calls by viewModel.calls.collectAsStateWithLifecycle()
     val leads by viewModel.leads.collectAsStateWithLifecycle()
     val completingIds by viewModel.completingIds.collectAsStateWithLifecycle()
     val completionError by viewModel.completionError.collectAsStateWithLifecycle()
@@ -590,7 +655,7 @@ internal fun formatDuration(seconds: Long): String {
     val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notificationsAllowed = it }
     var pendingCheckIn by remember { mutableStateOf<com.callflow.app.core.model.FollowUpRecord?>(null) }
     val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissions -> if (permissions.values.any { it }) pendingCheckIn?.let(viewModel::checkIn); pendingCheckIn = null }
-    var filter by remember { mutableStateOf("Today") }
+    var filter by remember { mutableStateOf("All") }
     var editing by remember { mutableStateOf<com.callflow.app.core.model.FollowUpRecord?>(null) }
     var editNote by remember { mutableStateOf("") }
     var editAt by remember { mutableStateOf(Instant.now().plusSeconds(3600)) }
@@ -600,6 +665,7 @@ internal fun formatDuration(seconds: Long): String {
         if (value.status != FollowUpStatus.PENDING) return@filter false
         val date = value.scheduledAt.atZone(ZoneId.systemDefault()).toLocalDate()
         when (filter) {
+            "All" -> true
             "Overdue" -> value.scheduledAt < now
             "Upcoming" -> date > today
             else -> date == today
@@ -613,9 +679,9 @@ internal fun formatDuration(seconds: Long): String {
             text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(leads.firstOrNull { it.id == value.leadId }?.name ?: "Assigned lead", fontWeight = FontWeight.Bold)
                 OutlinedButton(onClick = {
-                    DatePickerDialog(context, { _, year, month, day ->
+                    DatePickerDialog(com.callflow.app.ui.theme.themedDialogContext(context), { _, year, month, day ->
                         val current = editAt.atZone(ZoneId.systemDefault())
-                        TimePickerDialog(context, { _, hour, minute -> editAt = ZonedDateTime.of(year, month + 1, day, hour, minute, 0, 0, ZoneId.systemDefault()).toInstant() }, current.hour, current.minute, false).show()
+                        TimePickerDialog(com.callflow.app.ui.theme.themedDialogContext(context), { _, hour, minute -> editAt = ZonedDateTime.of(year, month + 1, day, hour, minute, 0, 0, ZoneId.systemDefault()).toInstant() }, current.hour, current.minute, false).show()
                     }, dateTime.year, dateTime.monthValue - 1, dateTime.dayOfMonth).show()
                 }, modifier = Modifier.fillMaxWidth()) { Text(formatter.format(editAt)) }
                 OutlinedTextField(editNote, { editNote = it }, label = { Text("Follow-up note") }, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
@@ -628,16 +694,17 @@ internal fun formatDuration(seconds: Long): String {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Text("Follow-ups", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold) }
         if (!notificationsAllowed) item { Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("Follow-up reminders are off", fontWeight = FontWeight.SemiBold); Text("Allow notifications to receive due and overdue reminders even when CallFlow is in the background."); Button(onClick = { if (Build.VERSION.SDK_INT >= 33) notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("ALLOW REMINDERS") } } } }
-        item { LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(listOf("Today", "Overdue", "Upcoming")) { value -> FilterChip(filter == value, { filter = value }, label = { Text(value, maxLines = 1, softWrap = false) }) } } }
+        item { LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(listOf("All", "Today", "Overdue", "Upcoming")) { value -> FilterChip(filter == value, { filter = value }, label = { Text(value, maxLines = 1, softWrap = false) }) } } }
         completionError?.let { item { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive }) } }
-        if (pending.isEmpty()) item { PremiumCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) { Text("No $filter follow-ups", fontWeight = FontWeight.SemiBold); Text("You’re clear in this view. New reminders will appear automatically after sync.", color = Slate) } } }
+        if (pending.isEmpty()) item { PremiumCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) { Text("No $filter follow-ups", fontWeight = FontWeight.SemiBold); Text("You’re clear in this view. Saved follow-ups appear here immediately.", color = Slate) } } }
         items(pending, key = { it.id }) { value ->
             val lead = leads.firstOrNull { it.id == value.leadId }
+            val localCall = calls.firstOrNull { "local-call:${it.id}" == value.leadId }
             PremiumCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(lead?.name ?: "Assigned lead", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                            Text(lead?.name ?: localCall?.phone ?: "Unassigned call", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                             Text(formatter.format(value.scheduledAt), color = Indigo, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
                             value.note?.let { Text(it, color = Slate, style = MaterialTheme.typography.bodySmall) }
                         }
@@ -653,6 +720,7 @@ internal fun formatDuration(seconds: Long): String {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(
                             onClick = { onOpenLead(value.leadId) },
+                            enabled = lead != null,
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             modifier = Modifier.weight(1f)
@@ -661,8 +729,11 @@ internal fun formatDuration(seconds: Long): String {
                             Text(" Open", style = MaterialTheme.typography.labelMedium)
                         }
                         Button(
-                            onClick = { onCallLead(value.leadId) },
-                            enabled = lead != null,
+                            onClick = {
+                                if (lead != null) onCallLead(value.leadId)
+                                else localCall?.let { context.startActivity(android.content.Intent(android.content.Intent.ACTION_DIAL, android.net.Uri.fromParts("tel", it.phone, null))) }
+                            },
+                            enabled = lead != null || localCall != null,
                             shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = Emerald),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -766,7 +837,8 @@ internal fun formatDuration(seconds: Long): String {
     }
 }
 
-@Composable fun SettingsScreen(onBack: () -> Unit, viewModel: SyncStatusViewModel = hiltViewModel()) {
+@Composable fun SettingsScreen(onBack: () -> Unit, viewModel: SyncStatusViewModel = hiltViewModel(), permissionCallsViewModel: CallsViewModel = hiltViewModel()) {
+    val serverBackup by viewModel.serverBackupState.collectAsStateWithLifecycle()
     val pending by viewModel.pending.collectAsStateWithLifecycle()
     val conflicts by viewModel.conflicts.collectAsStateWithLifecycle()
     val health by viewModel.health.collectAsStateWithLifecycle()
@@ -777,7 +849,6 @@ internal fun formatDuration(seconds: Long): String {
     val failedRecords = syncBreakdown.filter { it.status == "FAILED" }.sumOf { it.count }
     val readiness = setupReadiness(permissions, failedRecords, conflicts)
     val roleLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { viewModel.refreshPermissions() }
-    val phonePermissionsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { viewModel.refreshPermissions() }
     var confirmEndShift by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
     var pendingShiftState by remember { mutableStateOf<Boolean?>(null) }
@@ -793,6 +864,17 @@ internal fun formatDuration(seconds: Long): String {
     if (confirmSignOut) ConfirmSignOutDialog(onDismiss = { confirmSignOut = false }, onConfirm = { confirmSignOut = false; viewModel.logout() })
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { PageTitle("Settings", onBack) }
+        item { com.callflow.app.ui.permissions.CallPermissionAccess(showSettingsCard = true, onAccessGranted = { viewModel.refreshPermissions(); permissionCallsViewModel.refreshCallHistory() }) }
+        item { com.callflow.app.ui.theme.AppearanceSettings() }
+        item { PremiumCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Automatic server backup", fontWeight = FontWeight.Bold)
+            Text(serverBackup.message, color = Indigo, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            serverBackup.counts?.let { Text("${it.calls} calls · ${it.notes} notes · ${it.followUps} follow-ups", color = Slate, style = MaterialTheme.typography.bodySmall) }
+            serverBackup.lastSavedAt?.let { Text("Last completed: ${formatter.format(Instant.parse(it))}", color = Slate, style = MaterialTheme.typography.bodySmall) }
+            Text("Calls, notes and follow-ups save automatically to your account, including calls without an assigned lead. After reinstalling, sign in to the same account to restore them automatically.", color = Slate)
+            Text("Keep internet connected until backup completes before uninstalling.", color = Slate, style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(onClick = viewModel::retryServerBackup, modifier = Modifier.fillMaxWidth()) { Text("RETRY SERVER BACKUP") }
+        } } }
         item { com.callflow.app.ui.auth.WorkspaceSupport() }
         item { PremiumCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Text("Setup health", color = Slate, style = MaterialTheme.typography.labelMedium)
@@ -810,7 +892,7 @@ internal fun formatDuration(seconds: Long): String {
             else if (!availability.loading && availability.acceptingLeads != null) Button(onClick = { if (availability.acceptingLeads == true) confirmEndShift = true else changeShift(true) }, enabled = !availability.saving) { Icon(Icons.Outlined.LocationOn, null); Text(if (availability.saving) "  CAPTURING LOCATION…" else if (availability.acceptingLeads == true) "  END SHIFT" else "  RESUME ASSIGNMENTS") }
             Text("Location is captured only when you start/end a shift or check in to a meeting. Continuous tracking is off.", color = Slate, style = MaterialTheme.typography.bodySmall)
         } } }
-        item { PremiumCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { Text("Sync status", fontWeight = FontWeight.SemiBold); Text(if (pending == 0) "Everything is up to date" else "$pending changes waiting to sync"); health.lastAttemptAt?.let { Text("Last attempt ${formatter.format(it)}", color = Slate) }; health.lastSuccessfulAt?.let { Text("Last successful sync ${formatter.format(it)}", color = Slate) }; health.lastError?.let { Text("Last error: $it", color = MaterialTheme.colorScheme.error) }; if (conflicts > 0) Text("$conflicts conflicts require support review", color = MaterialTheme.colorScheme.error); syncBreakdown.forEach { bucket -> Text("${bucket.entityType.reportLabel()}: ${bucket.count} ${bucket.status.reportLabel()}", color = if (bucket.status == "FAILED") MaterialTheme.colorScheme.error else Slate, style = MaterialTheme.typography.bodySmall) }; Text(if (BuildConfig.USE_FAKE_BACKEND) "Local testing environment" else "Connected to Coach For Life CRM", color = Slate); Button(onClick = viewModel::retry, enabled = !syncing) { Text(if (syncing) "SYNCING…" else if (failedRecords > 0) "RETRY FAILED SYNC" else "SYNC NOW") } } } }
+        item { PremiumCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { Text("Sync status", fontWeight = FontWeight.SemiBold); Text(syncStatusMessage(syncing, pending, failedRecords, conflicts, health)); health.lastAttemptAt?.let { Text("Last attempt ${formatter.format(it)}", color = Slate) }; health.lastSuccessfulAt?.let { Text("Last successful sync ${formatter.format(it)}", color = Slate) }; health.lastError?.let { Text(syncErrorMessage(it), color = MaterialTheme.colorScheme.error) }; if (conflicts > 0) Text("$conflicts conflicts require support review", color = MaterialTheme.colorScheme.error); syncBreakdown.forEach { bucket -> Text("${bucket.entityType.reportLabel()}: ${bucket.count} ${bucket.status.reportLabel()}", color = if (bucket.status == "FAILED") MaterialTheme.colorScheme.error else Slate, style = MaterialTheme.typography.bodySmall) }; Text(if (BuildConfig.USE_FAKE_BACKEND) "Local testing environment" else "Sync destination: Coach For Life CRM", color = Slate); Button(onClick = viewModel::retry, enabled = !syncing) { Text(if (syncing) "SYNCING…" else if (failedRecords > 0) "RETRY FAILED SYNC" else "SYNC NOW") } } } }
         item {
             val selectedSimSlot by viewModel.selectedSimSlot.collectAsStateWithLifecycle()
             val callingAccounts by viewModel.callingAccounts.collectAsStateWithLifecycle()
@@ -873,21 +955,48 @@ internal fun formatDuration(seconds: Long): String {
                 }
             }
         }
+        item { NotificationSettingsCard() }
         item { PremiumCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Text("Phone integration", fontWeight = FontWeight.SemiBold)
             Text("Dialer: Native mobile phone dialer (ડિફોલ્ટ કરવાની જરૂર નથી)", color = Indigo, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
             Text("Call history sync: ${permissionLabel(permissions.callLog)}")
             Text("Notifications: ${permissionLabel(permissions.notifications)}")
             Text("CallFlow uses your mobile's own phone dialer for all calls. No need to change your default phone app. Only call data from your selected SIM is synced to the dashboard.", color = Slate, style = MaterialTheme.typography.bodySmall)
-            if (permissions.callLog != PermissionState.GRANTED) Button(onClick = {
-                val requested = buildList { add(Manifest.permission.CALL_PHONE); add(Manifest.permission.READ_CALL_LOG); add(Manifest.permission.READ_PHONE_STATE); if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS) }
-                phonePermissionsLauncher.launch(requested.toTypedArray())
-            }) { Text("ALLOW CALL PERMISSIONS") }
-            else Text("Phone experience is ready", color = Emerald, fontWeight = FontWeight.Bold)
+            Text("Manage access using Call permissions at the top of Settings.", color = Slate, style = MaterialTheme.typography.bodySmall)
             Text("Permissions are used only to detect and sync calls from your business SIM.", color = Slate, style = MaterialTheme.typography.bodySmall)
         } } }
         item { SignOutButton { confirmSignOut = true } }
     }
+}
+
+@Composable
+private fun NotificationSettingsCard() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { com.callflow.app.data.session.NotificationPreferences(context) }
+    var callNotes by remember { mutableStateOf(prefs.callNoteReminders) }
+    var followUps by remember { mutableStateOf(prefs.followUpReminders) }
+    var maxAlerts by remember { mutableStateOf(prefs.followUpMaxAlerts) }
+    var repeatMinutes by remember { mutableStateOf(prefs.followUpRepeatMinutes) }
+    PremiumCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Notifications", fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) { Text("Call note reminder"); Text("Ask to add a note after each call", color = Slate, style = MaterialTheme.typography.bodySmall) }
+            androidx.compose.material3.Switch(callNotes, { callNotes = it; prefs.callNoteReminders = it; if (!it) context.getSystemService(android.app.NotificationManager::class.java).cancel(4802) })
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) { Text("Follow-up reminders"); Text("Alert at the follow-up time", color = Slate, style = MaterialTheme.typography.bodySmall) }
+            androidx.compose.material3.Switch(followUps, { followUps = it; prefs.followUpReminders = it })
+        }
+        if (followUps) {
+            Text("Remind me how many times", style = MaterialTheme.typography.labelMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { (1..4).forEach { n -> FilterChip(maxAlerts == n, { maxAlerts = n; prefs.followUpMaxAlerts = n }, label = { Text(if (n == 1) "1 time" else "$n times") }) } }
+            if (maxAlerts > 1) {
+                Text("Gap between reminders", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(5, 10, 15, 30).forEach { m -> FilterChip(repeatMinutes == m, { repeatMinutes = m; prefs.followUpRepeatMinutes = m }, label = { Text("$m min") }) } }
+            }
+            Text(if (maxAlerts == 1) "You get one reminder at the follow-up time." else "First reminder at the follow-up time, then every $repeatMinutes min — $maxAlerts reminders in total.", color = Slate, style = MaterialTheme.typography.bodySmall)
+        }
+    } }
 }
 
 @Composable

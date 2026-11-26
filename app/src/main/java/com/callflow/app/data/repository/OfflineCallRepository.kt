@@ -20,6 +20,8 @@ import com.callflow.app.data.local.SyncEventEntity
 import com.callflow.app.domain.repository.CallRepository
 import com.callflow.app.domain.usecase.DispositionValidation
 import com.callflow.app.domain.usecase.DispositionValidator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -43,8 +45,30 @@ class OfflineCallRepository @Inject constructor(
         id
     }
 
+    suspend fun recordExternalCall(lead: Lead, status: DispositionOption, note: String, followUpAt: Instant?): Result<Unit> = runCatching {
+        val id = UUID.randomUUID().toString()
+        val now = clock.now().toEpochMilli()
+        val input = DispositionInput(id, lead.id, status, note, followUpAt)
+        val validation = DispositionValidator.validate(input)
+        require(validation is DispositionValidation.Valid) { (validation as DispositionValidation.Invalid).message }
+        // Manual entries carry no invented answer time or duration.
+        database.withTransaction {
+            val call = CallEntity(id, null, lead.id, "local-user", lead.campaignId, lead.normalizedPhone,
+                CallDirection.OUTGOING.name, now, null, now, null, SyncStatus.PENDING.name)
+            dao.insertCallAttemptWithOutbox(call, CallEventEntity(UUID.randomUUID().toString(), id, "MANUALLY_RECORDED", now),
+                outbox("CALL", id, "CREATE", org.json.JSONObject().put("callId", id).put("leadId", lead.id).put("source", "MANUAL").toString(), now))
+            saveDisposition(input).getOrThrow()
+        }
+    }
+
+    fun observeLatestLeadCallOutcomes() = dao.observeLatestLeadCallOutcomes()
+
     override fun observeCall(callId: String): Flow<CallRecord?> = dao.observeCall(callId).map { it?.toDomain() }
     override fun observeRecentCalls(): Flow<List<CallRecord>> = dao.observeRecentCalls().map { rows -> rows.map(CallEntity::toDomain) }
+    fun observeImportedCallHistory(): Flow<List<CallRecord>> =
+        dao.observeImportedCallHistory().map { rows -> rows.map(CallEntity::toDomain) }.flowOn(Dispatchers.Default)
+
+    override fun observeCallHistory(): Flow<List<CallRecord>> = dao.observeCallHistory().map { rows -> rows.map(CallEntity::toDomain) }.flowOn(Dispatchers.Default)
     override fun observeDispositions(): Flow<List<DispositionOption>> = dao.observeDispositions().map { rows -> rows.map(DispositionEntity::toDomain) }
 
     override suspend fun addCallNote(callId: String, leadId: String?, body: String): Result<Unit> = runCatching {
@@ -63,6 +87,30 @@ class OfflineCallRepository @Inject constructor(
         )
     }
 
+    override suspend fun saveCallResult(callId: String, leadId: String?, status: DispositionOption, note: String, followUpAt: Instant?): Result<Unit> {
+        if (leadId != null) return saveDisposition(DispositionInput(callId, leadId, status, note, followUpAt))
+        return runCatching {
+            // Unassigned calls keep reminders locally until a dashboard lead is matched.
+            val input = DispositionInput(callId, "local-call:$callId", status, note, followUpAt)
+            val validation = DispositionValidator.validate(input)
+            require(validation is DispositionValidation.Valid) { (validation as DispositionValidation.Invalid).message }
+            val now = clock.now().toEpochMilli()
+            val id = UUID.randomUUID().toString()
+            database.withTransaction {
+                val call = requireNotNull(dao.observeCall(callId).first()) { "Call not found" }
+                if (call.leadId != null) {
+                    saveDisposition(input.copy(leadId = call.leadId)).getOrThrow()
+                } else {
+                    dao.insertNote(NoteEntity(UUID.randomUUID().toString(), null, callId, dispositionNote(input), now, "local-user", "local-install", SyncStatus.PENDING.name))
+                    followUpAt?.let { at ->
+                        dao.insertFollowUp(FollowUpEntity(id, input.leadId, at.toEpochMilli(), dispositionNote(input), 1, "local-user", "CALL", "PENDING", now, now, 1, SyncStatus.PENDING.name))
+                    }
+                }
+            }
+            if (dao.getFollowUp(id) != null) followUpAt?.let { followUpNotifications.schedule(id, it) }
+        }
+    }
+
     override suspend fun saveDisposition(input: DispositionInput): Result<Unit> = runCatching {
         val validation = DispositionValidator.validate(input)
         require(validation is DispositionValidation.Valid) { (validation as DispositionValidation.Invalid).message }
@@ -75,8 +123,8 @@ class OfflineCallRepository @Inject constructor(
                 com.callflow.app.core.model.postCallStatuses.indexOfFirst { it.id == input.disposition.id }.takeIf { it >= 0 } ?: 100,
                 true, input.disposition.requiresNote, input.disposition.requiresFollowUp, input.disposition.targetStageId)))
             dao.insertCallDisposition(CallDispositionEntity(dispositionId, input.callId, input.leadId, input.disposition.id, now, "local-user", SyncStatus.PENDING.name))
-            val noteId = if (savedNote.isNotBlank()) UUID.randomUUID().toString() else null
-            noteId?.let { dao.insertNote(NoteEntity(it, input.leadId, input.callId, savedNote, now, "local-user", "local-install", SyncStatus.PENDING.name)) }
+            val noteId = UUID.randomUUID().toString()
+            dao.insertNote(NoteEntity(noteId, input.leadId, input.callId, savedNote, now, "local-user", "local-install", SyncStatus.PENDING.name))
             input.followUpAt?.let { at ->
                 val followUpType = when (input.disposition.code) {
                     "GENERATE_MEETING", "MEETING_BOOKED", "MEETING_NO_SHOW" -> "MEETING"
@@ -92,7 +140,7 @@ class OfflineCallRepository @Inject constructor(
             val safeNote = savedNote.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
             val safeLink = input.meetingLink.orEmpty().replace("\\", "\\\\").replace("\"", "\\\"")
             dao.insertSyncEvent(outbox("CALL_DISPOSITION", dispositionId, "CREATE", "{\"leadId\":\"${input.leadId}\",\"callId\":\"${input.callId}\",\"dispositionId\":\"${input.disposition.id}\",\"dispositionCode\":\"${input.disposition.code}\",\"note\":\"$safeNote\",\"meetingLink\":\"$safeLink\",\"createdAt\":$now}", now))
-            noteId?.let { dao.insertSyncEvent(outbox("NOTE", it, "CREATE", "{\"leadId\":\"${input.leadId}\",\"callId\":\"${input.callId}\",\"body\":\"$safeNote\",\"createdAt\":$now}", now)) }
+            dao.insertSyncEvent(outbox("NOTE", noteId, "CREATE", "{\"leadId\":\"${input.leadId}\",\"callId\":\"${input.callId}\",\"body\":\"$safeNote\",\"createdAt\":$now}", now))
             dao.insertSyncEvent(outbox("LEAD", input.leadId, "UPDATE", "{\"stageId\":\"${input.disposition.targetStageId ?: input.disposition.code.lowercase()}\",\"followUpAt\":${input.followUpAt?.toEpochMilli() ?: "null"}}", now))
             followUpId?.let { id ->
                 val type = when (input.disposition.code) { "GENERATE_MEETING", "MEETING_BOOKED", "MEETING_NO_SHOW" -> "Meeting"; "PROPOSAL_SENT" -> "Send Information"; "PAYMENT_FOLLOW_UP" -> "Payment Follow-up"; else -> "Call" }
@@ -128,6 +176,7 @@ class OfflineCallRepository @Inject constructor(
     }
 
     private fun dispositionNote(input: DispositionInput): String = buildList {
+        add("Status: ${input.disposition.name}")
         input.note.trim().takeIf(String::isNotBlank)?.let(::add)
         input.meetingLink?.trim()?.takeIf(String::isNotBlank)?.let { add("Meeting link: $it") }
     }.joinToString("\n")

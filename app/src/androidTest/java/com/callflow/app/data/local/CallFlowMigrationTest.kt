@@ -51,4 +51,19 @@ class CallFlowMigrationTest {
             db.execSQL("INSERT INTO notes VALUES ('unmatched-note', NULL, 'call-2', 'Unmatched caller note', 2, 'user', 'device', 'PENDING')")
         }
     }
+    @Test fun migratesVersion8To9WithoutChangingPendingNotes() {
+        helper.createDatabase("lite-index-migration-test", 8).apply {
+            execSQL("INSERT INTO notes VALUES ('pending-note', 'lead-1', 'call-1', 'Keep pending note', 123, 'user', 'device', 'PENDING')")
+            close()
+        }
+        helper.runMigrationsAndValidate("lite-index-migration-test", 9, true, CallFlowDatabase.MIGRATION_8_9).use { db ->
+            db.query("SELECT body, syncStatus FROM notes WHERE id = 'pending-note'").use { cursor ->
+                check(cursor.moveToFirst() && cursor.getString(0) == "Keep pending note" && cursor.getString(1) == "PENDING")
+            }
+            db.query("EXPLAIN QUERY PLAN SELECT * FROM notes WHERE callId = 'call-1' ORDER BY createdAt DESC").use { cursor ->
+                check(cursor.moveToFirst() && cursor.getString(3).contains("index_notes_callId_createdAt"))
+            }
+        }
+    }
+
 }

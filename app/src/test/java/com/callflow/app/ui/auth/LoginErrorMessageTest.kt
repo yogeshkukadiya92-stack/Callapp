@@ -14,6 +14,6 @@ class LoginErrorMessageTest {
     }
 
     @Test fun offlineLoginShowsConnectionGuidance() {
-        assertEquals("Could not connect. Check your internet and try again.", loginErrorMessage(IOException("timeout")))
+        assertEquals("The connection to the dashboard was interrupted. Try again or switch between Wi-Fi and mobile data.", loginErrorMessage(IOException("timeout")))
     }
 }

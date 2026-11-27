@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Analytics
@@ -108,9 +109,9 @@ import com.callflow.app.ui.theme.Slate
 
 private data class Destination(val route: String, val label: String, val icon: ImageVector)
 private val destinations = listOf(
-    Destination("home", "Analytics", Icons.Outlined.Analytics), Destination("calls", "Calls", Icons.Outlined.Call),
-    Destination("leads", "Leads", Icons.Outlined.People), Destination("followups", "Follow-ups", Icons.Outlined.Schedule),
-    Destination("more", "More", Icons.Outlined.MoreHoriz),
+    Destination("calls", "Call History", Icons.Outlined.Call), Destination("home", "Analytics", Icons.Outlined.Analytics),
+    Destination("leads", "My Leads", Icons.Outlined.People), Destination("followups", "Follow-ups", Icons.Outlined.Schedule),
+    Destination("more", "Menu", Icons.Outlined.Menu),
 )
 
 @Composable
@@ -215,13 +216,18 @@ private fun MainNavigation(employeeName: String, employeePhone: String?, onLogou
             popEnterTransition = { androidx.compose.animation.EnterTransition.None },
             popExitTransition = { androidx.compose.animation.ExitTransition.None },
         ) {
-            composable("home") { HomeScreen(employeeName = employeeName, onDialNumber = { nav.navigate("manual-dial") }, onOpenMetric = { nav.navigate("filtered-calls/$it") }) }
+            composable("home") { com.callflow.app.ui.redesign.AnalyticsScreen(onOpenKind = { nav.navigate("call-list/${it.route}") }, onOpenWorkIdle = { nav.navigate("work-idle") }, onOpenFilter = { nav.navigate("call-filter") }, onFixPermissions = { nav.navigate("settings") }, onDialNumber = { nav.navigate("manual-dial") }) }
+            composable("call-list/{kind}", arguments = listOf(navArgument("kind") { type = NavType.StringType })) { entry ->
+                com.callflow.app.ui.redesign.CallListScreen(kind = com.callflow.app.ui.redesign.CallKind.from(entry.arguments?.getString("kind")), topLevel = false, onBack = { nav.navigateUp() }, onOpenFilter = { nav.navigate("call-filter") }, onOpenCall = { nav.navigate("call-details/$it") }, onAddNote = { nav.navigate("call-details/$it?postCall=true") }, onDialNumber = { nav.navigate("manual-dial") }, onFixPermissions = { nav.navigate("settings") })
+            }
+            composable("call-filter") { com.callflow.app.ui.redesign.CallFilterScreen(onBack = { nav.navigateUp() }) }
+            composable("work-idle") { com.callflow.app.ui.redesign.WorkIdleScreen(onBack = { nav.navigateUp() }) }
             composable("leads") { LeadsScreen(onLeadClick = { nav.navigate("lead/$it") }, onCallLead = { nav.navigate("call-now/$it") }) }
             composable("lead/{leadId}", arguments = listOf(navArgument("leadId") { type = NavType.StringType })) { LeadDetailScreen(onBack = { nav.navigateUp() }, onCall = { nav.navigate("call/$it") }) }
             composable("call/{leadId}", arguments = listOf(navArgument("leadId") { type = NavType.StringType })) { CallingScreen(onBack = { nav.navigateUp() }) }
             composable("call-now/{leadId}", arguments = listOf(navArgument("leadId") { type = NavType.StringType })) { CallingScreen(onBack = { nav.navigateUp() }, autoStart = true) }
             composable("disposition/{leadId}/{callId}", arguments = listOf(navArgument("leadId") { type = NavType.StringType }, navArgument("callId") { type = NavType.StringType })) { DispositionScreen(onBack = { nav.navigateUp() }, onSaved = { nav.navigate("calls") { popUpTo("home") } }, onSaveNext = { nextLeadId -> if (nextLeadId == null) navigateTopLevel("leads") else nav.navigate("call/$nextLeadId") { popUpTo("home") } }) }
-            composable("calls") { CallsScreen(onDialNumber = { nav.navigate("manual-dial") }, onOpenCall = { nav.navigate("call-details/$it") }, onAddNote = { nav.navigate("call-details/$it?postCall=true") }) }
+            composable("calls") { com.callflow.app.ui.redesign.CallListScreen(kind = com.callflow.app.ui.redesign.CallKind.ALL, topLevel = true, onBack = {}, onOpenFilter = { nav.navigate("call-filter") }, onOpenCall = { nav.navigate("call-details/$it") }, onAddNote = { nav.navigate("call-details/$it?postCall=true") }, onDialNumber = { nav.navigate("manual-dial") }, onFixPermissions = { nav.navigate("settings") }) }
             composable("dated-calls/{from}/{to}", arguments = listOf(
                 navArgument("from") { type = NavType.StringType },
                 navArgument("to") { type = NavType.StringType },

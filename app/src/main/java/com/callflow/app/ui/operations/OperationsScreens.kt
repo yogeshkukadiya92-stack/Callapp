@@ -783,7 +783,7 @@ internal fun formatDuration(seconds: Long): String {
     var confirmSignOut by remember { mutableStateOf(false) }
     if (confirmSignOut) ConfirmSignOutDialog(onDismiss = { confirmSignOut = false }, onConfirm = { confirmSignOut = false; onLogout() })
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item { Text("More", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold); Text("Profile, reports and work settings", color = Slate) }
+        item { Text("Menu", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
         item { PremiumCard(Modifier.fillMaxWidth().clickable(onClick = onProfile)) { Row(Modifier.padding(18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
             ProfileAvatar(profileName)
             Column(Modifier.weight(1f)) { Text(profileName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); Text(profilePhone ?: "Mobile number unavailable", color = Slate); Text("View profile", color = Indigo, style = MaterialTheme.typography.labelMedium) }
@@ -791,7 +791,9 @@ internal fun formatDuration(seconds: Long): String {
         } } }
         item { MenuRow("Reports", "All calls, leads and follow-up records with filters", Icons.Outlined.Assessment, onReports) }
         item { MenuRow("Team Hub", "Announcements and approved call scripts", Icons.Outlined.Campaign, onTeamContent) }
-        item { MenuRow("Settings", "Lead assignment, sync, permissions and account", Icons.Outlined.Settings, onSettings) }
+        item { MenuRow("Sync status", "CRM sync, pending and failed records", Icons.Outlined.Refresh, onSettings) }
+        item { MenuRow("Permissions & SIM", "Call permissions and which SIM syncs", Icons.Outlined.PhoneAndroid, onSettings) }
+        item { MenuRow("Settings", "Notifications, appearance and account", Icons.Outlined.Settings, onSettings) }
         item { SignOutButton { confirmSignOut = true } }
     }
 }

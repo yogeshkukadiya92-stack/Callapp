@@ -1,0 +1,12 @@
+# Precompile CallFlow's own startup, navigation, list and data code (AOT on install).
+HSPLcom/callflow/app/**->**(**)**
+Lcom/callflow/app/**;
+# Compose runtime, UI, foundation (lazy lists) and Material3 used on every screen.
+HSPLandroidx/compose/runtime/**->**(**)**
+HSPLandroidx/compose/ui/**->**(**)**
+HSPLandroidx/compose/foundation/**->**(**)**
+HSPLandroidx/compose/material3/**->**(**)**
+HSPLandroidx/navigation/**->**(**)**
+HSPLandroidx/room/**->**(**)**
+HSPLandroidx/lifecycle/**->**(**)**
+HSPLkotlinx/coroutines/**->**(**)**

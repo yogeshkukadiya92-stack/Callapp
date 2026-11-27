@@ -61,36 +61,72 @@ class OutboxSyncRepository @Inject constructor(
         if (!BuildConfig.USE_FAKE_BACKEND && sessions.current() == null) return@runCatching
         val attemptAt = clock.now().toEpochMilli()
         healthStore.attempted(attemptAt)
-        val events = dao.pendingSyncEvents(100, selectedSimSlot)
         if (BuildConfig.USE_FAKE_BACKEND) {
+            val events = dao.pendingSyncEvents(100, selectedSimSlot)
             if (events.isNotEmpty()) database.withTransaction { dao.markAccepted(events.map { it.eventUuid }) }
             healthStore.succeeded(clock.now().toEpochMilli())
             return@runCatching
         }
+        var firstError: Exception? = null
+        fun remember(error: Exception) {
+            if (error is CancellationException) throw error
+            if (firstError == null) firstError = error
+        }
+        val cursor = cursors.current()
+        // A slow or failed download must not block uploads: pull and push are independent.
         try {
-            val cursor = cursors.current()
             // Older installs retained the cursor when createdAt was added. Fetch the
             // snapshot to recover dates even when those leads have not changed since.
             deltaApplier.apply(api.changes(if (dao.hasLeadsMissingCreatedAt()) null else cursor))
             recovery.recover()
-            val subscriptionReadOnly = dao.appConfigurationValue("subscription_access")?.contains("\"mode\":\"READ_ONLY\"") == true
-            if (events.isNotEmpty() && !subscriptionReadOnly) {
-                database.withTransaction { dao.markSyncing(events.map { it.id }, clock.now().toEpochMilli()) }
-                val deviceId = sessions.current()?.deviceId ?: error("Registered device session is required for sync")
-                val response = api.batchSync(BatchSyncRequest(deviceId, cursor, events.map { SyncEventDto(it.eventUuid, it.entityType, it.entityId, it.operation, mapOf("raw" to it.payload)) }))
-                if (response.acceptedEventIds.isNotEmpty()) database.withTransaction { dao.markAccepted(response.acceptedEventIds) }
-                if (response.failedEventIds.isNotEmpty()) dao.markSyncFailed(response.failedEventIds, "Server rejected this event")
+        } catch (error: Exception) { remember(error) }
+        val subscriptionReadOnly = dao.appConfigurationValue("subscription_access")?.contains("\"mode\":\"READ_ONLY\"") == true
+        var uploadedAny = false
+        if (!subscriptionReadOnly) {
+            // Drain the backlog in bounded batches so large queues catch up in one run.
+            for (batch in 1..MAX_BATCHES_PER_RUN) {
+                val events = dao.pendingSyncEvents(BATCH_SIZE, selectedSimSlot)
+                if (events.isEmpty()) break
+                try {
+                    database.withTransaction { dao.markSyncing(events.map { it.id }, clock.now().toEpochMilli()) }
+                    val deviceId = sessions.current()?.deviceId ?: error("Registered device session is required for sync")
+                    val response = api.batchSync(BatchSyncRequest(deviceId, cursor, events.map { SyncEventDto(it.eventUuid, it.entityType, it.entityId, it.operation, mapOf("raw" to it.payload)) }))
+                    if (response.acceptedEventIds.isNotEmpty()) database.withTransaction { dao.markAccepted(response.acceptedEventIds) }
+                    if (response.failedEventIds.isNotEmpty()) dao.markSyncFailed(response.failedEventIds, "Server rejected this event")
+                    uploadedAny = uploadedAny || response.acceptedEventIds.isNotEmpty()
+                    // Anything the server neither accepted nor rejected must not stay SYNCING.
+                    val unanswered = events.map { it.eventUuid } - response.acceptedEventIds.toSet() - response.failedEventIds.toSet()
+                    if (unanswered.isNotEmpty()) dao.markSyncFailed(unanswered, "Server did not acknowledge this event")
+                    if (response.acceptedEventIds.isEmpty()) { remember(IllegalStateException("Server accepted no events")); return@runCatching finish(firstError) }
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    dao.markSyncFailed(events.map { it.eventUuid }, error.message?.take(300) ?: "Sync failed")
+                    remember(error)
+                    return@runCatching finish(firstError)
+                }
             }
-            // Historical conflicts may refer to rows before the saved cursor. Recheck
-            // the initial server snapshot only once their local outbox is acknowledged.
-            // DeltaSyncApplier closes only records explicitly confirmed by that response.
-            if (dao.hasConflictsReadyForRefresh()) deltaApplier.apply(api.changes(null))
-            healthStore.succeeded(clock.now().toEpochMilli())
-        } catch (error: Exception) {
-            if (error is CancellationException) throw error
-            if (events.isNotEmpty()) dao.markSyncFailed(events.map { it.eventUuid }, error.message?.take(300) ?: "Sync failed")
-            healthStore.failed(clock.now().toEpochMilli(), error.message ?: "Sync failed")
+        }
+        // Historical conflicts may refer to rows before the saved cursor. Recheck
+        // the initial server snapshot only after new uploads were acknowledged, so
+        // a large snapshot is not re-downloaded on every sync attempt.
+        if (uploadedAny) {
+            try {
+                if (dao.hasConflictsReadyForRefresh()) deltaApplier.apply(api.changes(null))
+            } catch (error: Exception) { remember(error) }
+        }
+        finish(firstError)
+    }.onFailure { if (it is CancellationException) throw it }
+
+    private suspend fun finish(error: Exception?) {
+        if (error == null) healthStore.succeeded(clock.now().toEpochMilli())
+        else {
+            healthStore.failed(clock.now().toEpochMilli(), error.message ?: error.javaClass.simpleName)
             throw error
         }
-    }.onFailure { if (it is CancellationException) throw it }
+    }
+
+    private companion object {
+        const val BATCH_SIZE = 100
+        const val MAX_BATCHES_PER_RUN = 20
+    }
 }

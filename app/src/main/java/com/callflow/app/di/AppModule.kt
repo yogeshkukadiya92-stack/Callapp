@@ -83,7 +83,7 @@ object AppProviders {
         .addConverterFactory(MoshiConverterFactory.create(Moshi.Builder().add(com.callflow.app.data.backup.BackupWriteJsonAdapterFactory).build()))
         .build().create(RefreshTokenApi::class.java)
     @Provides @Singleton fun authenticatedHttp(accessToken: AccessTokenInterceptor, connector: DashboardConnectorInterceptor, authenticator: RefreshTokenAuthenticator, revocation: SessionRevocationInterceptor, endpoint: com.callflow.app.data.remote.CrmEndpoint): OkHttpClient =
-        OkHttpClient.Builder().connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS).callTimeout(60, java.util.concurrent.TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).addInterceptor(connector).addInterceptor(endpoint).addInterceptor(accessToken).addInterceptor(revocation).authenticator(authenticator).build()
+        OkHttpClient.Builder().connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS).readTimeout(90, java.util.concurrent.TimeUnit.SECONDS).callTimeout(180, java.util.concurrent.TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).addInterceptor(connector).addInterceptor(endpoint).addInterceptor(accessToken).addInterceptor(revocation).authenticator(authenticator).build()
     @Provides @Singleton fun api(client: OkHttpClient): CallFlowApi = Retrofit.Builder()
         .baseUrl(BuildConfig.API_BASE_URL)
         .client(client)

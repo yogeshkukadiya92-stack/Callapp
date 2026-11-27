@@ -2,6 +2,8 @@ package com.callflow.app.ui.leads
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Add
 import android.widget.Toast
 import android.app.DatePickerDialog
 
@@ -178,94 +180,59 @@ fun LeadsScreen(onLeadClick: (String) -> Unit, onCallLead: (String) -> Unit, vie
             dismissButton = { androidx.compose.material3.TextButton(onClick = { customDateDialogOpen = false }) { Text("CANCEL") } },
         )
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Leads", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text("${state.totalLeads} assigned", color = Slate, style = MaterialTheme.typography.labelMedium)
-            }
-            Box {
-                OutlinedButton(onClick = { filterMenuOpen = true }, modifier = Modifier.widthIn(max = 154.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
-                    Icon(Icons.Outlined.FilterList, null, modifier = Modifier.size(18.dp))
-                    Text("  $selectedLabel", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                DropdownMenu(expanded = filterMenuOpen, onDismissRequest = { filterMenuOpen = false }, modifier = Modifier.heightIn(max = 420.dp)) {
-                    filterOptions.forEach { (value, label) ->
-                        val count = state.statusFilterCounts[value] ?: 0
-                        DropdownMenuItem(text = { Text("$label  ·  $count", fontWeight = if (state.selectedFilter.equals(value, true)) FontWeight.Bold else FontWeight.Normal) }, onClick = { viewModel.setFilter(value); filterMenuOpen = false })
-                    }
-                }
-            }
+    var filterPageOpen by remember { mutableStateOf(false) }
+    var sortSheetOpen by remember { mutableStateOf(false) }
+    var addLeadOpen by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(searchQuery.isNotEmpty()) }
+    if (filterPageOpen) { LeadsFilterPage(state, viewModel) { filterPageOpen = false }; return }
+    if (addLeadOpen) AddLeadDialog(viewModel) { addLeadOpen = false }
+    val sortOptions = listOf("PRIORITY" to "Priority", "NEWEST" to "Newest first", "OLDEST" to "Oldest first", "LAST_CONTACT" to "Last contacted", "SCORE_HIGH" to "Score: high to low", "NAME" to "First Name (A–Z)")
+    if (sortSheetOpen) com.callflow.app.ui.redesign.RadioSheet("Sort By:", sortOptions, sortOptions.firstOrNull { it.first == state.selectedSort } ?: sortOptions.first(), { it.second }, { sortSheetOpen = false }, { viewModel.setSort(it.first); sortSheetOpen = false })
+    Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize()) {
+        com.callflow.app.ui.redesign.PageHeader("My Leads") {
+            IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) viewModel.setQuery("") }) { Icon(Icons.Outlined.Search, "Search leads") }
+            IconButton(onClick = { viewModel.refreshInvitations(); com.callflow.app.sync.SyncWorker.syncNow(context); Toast.makeText(context, "Refreshing leads…", Toast.LENGTH_SHORT).show() }) { Icon(Icons.Outlined.Refresh, "Refresh leads") }
         }
-        Text(
-            "Total ${state.totalLeads}  ·  Uncalled ${state.neverContacted}  ·  Overdue ${state.overdue}",
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-            color = Slate,
-            style = MaterialTheme.typography.labelMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        com.callflow.app.ui.redesign.PermissionBanner {
+            context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+        }
+        com.callflow.app.ui.redesign.UnderlineTabs(
+            listOf("Due (${state.dueCount})", "Scheduled (${state.scheduledCount})", "My Leads (${state.allCount})"),
+            state.tab.ordinal,
+            { viewModel.setTab(LeadTab.entries[it]) },
         )
-        Text(if (state.invitationError == null) "Introduction sessions · ${state.confirmedCount} confirmed in current results" else "Introduction session confirmations unavailable", color = Indigo, style = MaterialTheme.typography.labelMedium)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            com.callflow.app.ui.redesign.PillChip("Filter", { filterPageOpen = true }, badge = state.activeFilterCount, filterIcon = true, dropdown = false)
+            com.callflow.app.ui.redesign.PillChip("Sort By", { sortSheetOpen = true })
+            com.callflow.app.ui.redesign.PillChip(selectedLabel, { filterMenuOpen = true })
+            DropdownMenu(expanded = filterMenuOpen, onDismissRequest = { filterMenuOpen = false }, modifier = Modifier.heightIn(max = 420.dp)) {
+                filterOptions.forEach { (value, label) ->
+                    val count = state.statusFilterCounts[value] ?: 0
+                    DropdownMenuItem(text = { Text("$label  ·  $count", fontWeight = if (state.selectedFilter.equals(value, true)) FontWeight.Bold else FontWeight.Normal) }, onClick = { viewModel.setFilter(value); filterMenuOpen = false })
+                }
+            }
+            com.callflow.app.ui.redesign.PillChip("Today", { if (state.dateMode == LeadDateMode.TODAY) viewModel.clearDateFilter() else viewModel.setTodayDateFilter() }, dropdown = false, selected = state.dateMode == LeadDateMode.TODAY)
+            com.callflow.app.ui.redesign.PillChip("Yesterday", { if (state.dateMode == LeadDateMode.YESTERDAY) viewModel.clearDateFilter() else viewModel.setYesterdayDateFilter() }, dropdown = false, selected = state.dateMode == LeadDateMode.YESTERDAY)
+            com.callflow.app.ui.redesign.PillChip("Custom", ::openCustomDateDialog, dropdown = false, selected = state.dateMode == LeadDateMode.CUSTOM)
+        }
+        if (searchOpen) OutlinedTextField(
+            searchQuery,
+            viewModel::setQuery,
+            leadingIcon = { Icon(Icons.Outlined.Search, null) },
+            trailingIcon = if (searchQuery.isNotEmpty()) {{ IconButton(onClick = { viewModel.setQuery("") }) { Icon(Icons.Outlined.Close, "Clear search") } }} else null,
+            placeholder = { Text("Search name, phone, company") },
+            singleLine = true,
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        )
         state.invitationError?.let { error ->
-            Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            androidx.compose.material3.TextButton(onClick = viewModel::refreshInvitations) { Text("RETRY SESSIONS") }
-        }
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            OutlinedTextField(
-                searchQuery,
-                viewModel::setQuery,
-                leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                trailingIcon = if (searchQuery.isNotEmpty()) {{ IconButton(onClick = { viewModel.setQuery("") }) { Icon(Icons.Outlined.Close, "Clear search") } }} else null,
-                label = { Text("Search assigned leads") },
-                singleLine = true,
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
-                modifier = Modifier.weight(1f),
-            )
-            OutlinedButton(
-                onClick = { advancedFiltersOpen = true },
-                modifier = Modifier.height(56.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp),
-            ) {
-                Icon(Icons.Outlined.FilterList, "More lead filters", modifier = Modifier.size(20.dp))
-                Text(if (state.activeFilterCount == 0) "" else " ${state.activeFilterCount}", fontWeight = FontWeight.Bold)
+            Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text(error, Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                androidx.compose.material3.TextButton(onClick = viewModel::refreshInvitations) { Text("RETRY") }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = state.dateMode == LeadDateMode.TODAY,
-                    onClick = { viewModel.setTodayDateFilter() },
-                    label = { Text("Today") },
-                )
-                FilterChip(
-                    selected = state.dateMode == LeadDateMode.YESTERDAY,
-                    onClick = { viewModel.setYesterdayDateFilter() },
-                    label = { Text("Yesterday") },
-                )
-                FilterChip(
-                    selected = state.dateMode == LeadDateMode.CUSTOM,
-                    onClick = ::openCustomDateDialog,
-                    label = { Text("Custom") },
-                )
-            }
-            if (state.dateMode != LeadDateMode.NONE) {
-                IconButton(onClick = viewModel::clearDateFilter, modifier = Modifier.size(40.dp)) {
-                    Icon(Icons.Outlined.Close, "Clear date filter", modifier = Modifier.size(19.dp))
-                }
-            }
-        }
-        Text(
-            when (state.dateMode) {
-                LeadDateMode.TODAY -> "Today · ${state.startDate?.format(leadDateFormatter)}"
-                LeadDateMode.YESTERDAY -> "Yesterday · ${state.startDate?.format(leadDateFormatter)}"
-                LeadDateMode.CUSTOM -> "${state.startDate?.format(leadDateFormatter)} – ${state.endDate?.format(leadDateFormatter)}"
-                LeadDateMode.NONE -> "All dates"
-            } + " · ${state.matchingLeadCount} leads",
-            modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-            color = Slate,
-            style = MaterialTheme.typography.labelSmall,
-        )
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 88.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (state.leads.isEmpty()) item {
                 val noAssignments = state.totalLeads == 0 && state.query.isBlank() &&
                     state.activeFilterCount == 0
@@ -276,16 +243,28 @@ fun LeadsScreen(onLeadClick: (String) -> Unit, onCallLead: (String) -> Unit, vie
                 }
                 PremiumCard(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(if (noAssignments) "No assigned leads" else "No matching assigned leads", fontWeight = FontWeight.SemiBold)
+                        Text("No leads data available", fontWeight = FontWeight.SemiBold)
                         Text(message, color = Slate)
                     }
                 }
             }
-            items(state.leads, key = Lead::id) { lead ->
-                LeadRow(lead, state.contactStats[lead.id], state.invitations.filter { it.leadId == lead.id && (state.selectedSession == "ALL" || it.sessionId == state.selectedSession) && (state.selectedConfirmation == "ALL" || it.status == state.selectedConfirmation) }, state.statusOptions, { onLeadClick(lead.id) }, { onCallLead(lead.id) }, { viewModel.clearManualCallError(); externalCallLead = lead }, state.latestCallOutcomes[lead.id]?.name)
+            val groupByDue = state.tab != LeadTab.ALL
+            // One pass instead of filtering every invitation for every visible card.
+            val invitationsByLead = state.invitations.asSequence().filter { (state.selectedSession == "ALL" || it.sessionId == state.selectedSession) && (state.selectedConfirmation == "ALL" || it.status == state.selectedConfirmation) }.groupBy { it.leadId }
+            var lastDay: LocalDate? = null
+            state.leads.forEach { lead ->
+            val day = lead.nextFollowUpAt?.atZone(ZoneId.systemDefault())?.toLocalDate()
+            if (groupByDue && day != null && day != lastDay) { lastDay = day; item(key = "day-$day") { Text(day.format(leadDateFormatter), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp)) } }
+            item(key = lead.id, contentType = "lead") {
+                LeadRow(lead, state.contactStats[lead.id], invitationsByLead[lead.id].orEmpty(), state.statusOptions, { onLeadClick(lead.id) }, { onCallLead(lead.id) }, { viewModel.clearManualCallError(); externalCallLead = lead }, state.latestCallOutcomes[lead.id]?.name)
+            }
             }
             if (state.matchingLeadCount > state.leads.size) item { Text("Showing ${state.leads.size} of ${state.matchingLeadCount}. Refine your search to see specific leads.", color = Slate, modifier = Modifier.padding(12.dp)) }
         }
+    }
+    androidx.compose.material3.FloatingActionButton(onClick = { addLeadOpen = true }, shape = CircleShape, containerColor = MaterialTheme.colorScheme.primary, modifier = Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(18.dp)) {
+        Icon(Icons.Outlined.Add, "Add lead", tint = MaterialTheme.colorScheme.onPrimary)
+    }
     }
 }
 
@@ -346,10 +325,7 @@ private fun LeadRow(
             else if (lead.duplicateCount > 1) Text("POSSIBLE DUPLICATE · ${lead.duplicateCount}", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelMedium)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text(stats?.lastContactedAt?.let { "Last call ${leadContactTime(it)}" } ?: "No call has been made by you", modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodySmall, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, color = secondary)
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            androidx.compose.material3.TextButton(onClick = { showAdditionalInfo = !showAdditionalInfo }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (showAdditionalInfo) "Hide additional info" else "Show additional info", style = MaterialTheme.typography.labelMedium)
-            }
+            Text(if (showAdditionalInfo) "Hide additional info ▴" else "Additional Info ▾", modifier = Modifier.fillMaxWidth().clickable { showAdditionalInfo = !showAdditionalInfo }.padding(vertical = 6.dp), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
             if (showAdditionalInfo) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LeadAdditionalInfo("Company", lead.company)
@@ -358,13 +334,8 @@ private fun LeadRow(
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            androidx.compose.material3.TextButton(onClick = onUpdateCall, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Update call")
-            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                IconButton(onClick = onClick) { Icon(Icons.Outlined.Edit, "Lead details and edit session status", tint = MaterialTheme.colorScheme.primary) }
+                IconButton(onClick = onUpdateCall) { Icon(Icons.Outlined.Edit, "Update call", tint = MaterialTheme.colorScheme.primary) }
                 IconButton(onClick = {
                     val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                     clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Lead phone", lead.displayPhone))

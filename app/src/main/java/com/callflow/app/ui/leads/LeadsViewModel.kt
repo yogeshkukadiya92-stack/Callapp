@@ -70,7 +70,42 @@ data class LeadsUiState(
     val contactStats: Map<String, LeadCallStats> = emptyMap(),
     val neverContacted: Int = 0,
     val overdue: Int = 0,
+    val tab: LeadTab = LeadTab.DUE,
+    val dueCount: Int = 0,
+    val scheduledCount: Int = 0,
+    val allCount: Int = 0,
+    val selectedStatuses: Set<String> = emptySet(),
+    val selectedTags: Set<String> = emptySet(),
+    val allTags: List<String> = emptyList(),
+    val statusChoices: List<Pair<String, String>> = emptyList(),
+    val fieldFilters: Map<String, String> = emptyMap(),
+    val notContactedOnly: Boolean = false,
 )
+
+enum class LeadTab { DUE, SCHEDULED, ALL }
+
+/** Text fields shown on the full-screen Leads filter page. */
+val leadFieldFilterKeys = listOf("First Name", "Last Name", "Phone Number", "Serial Number", "Company Name", "Email", "City", "State", "Source", "Interest")
+
+internal fun Lead.fieldValue(key: String): String? = when (key) {
+    "First Name" -> name.trim().substringBefore(' ')
+    "Last Name" -> name.trim().substringAfter(' ', "")
+    "Phone Number" -> "$displayPhone $normalizedPhone"
+    "Serial Number" -> serverId
+    "Company Name" -> company
+    "Email" -> email
+    "City" -> city
+    "State" -> state
+    "Source" -> (sourceDetails + listOfNotNull(campaignId)).joinToString(" ")
+    "Interest" -> interest
+    else -> null
+}
+
+internal fun Lead.leadTab(now: java.time.Instant, zone: ZoneId = ZoneId.systemDefault()): LeadTab? {
+    val due = nextFollowUpAt ?: return null
+    val endOfToday = now.atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant()
+    return if (due.isBefore(endOfToday)) LeadTab.DUE else LeadTab.SCHEDULED
+}
 
 enum class LeadDateMode { NONE, TODAY, YESTERDAY, CUSTOM }
 
@@ -89,11 +124,16 @@ private data class LeadFilters(
     val duplicates: String = "ALL",
     val contactStatus: String = "ALL",
     val sort: String = "PRIORITY",
+    val tab: LeadTab = LeadTab.DUE,
+    val statuses: Set<String> = emptySet(),
+    val tags: Set<String> = emptySet(),
+    val fields: Map<String, String> = emptyMap(),
+    val notContactedOnly: Boolean = false,
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class LeadsViewModel @Inject constructor(repository: LeadRepository, prioritize: PrioritizeCallingQueue, private val api: CallFlowApi, private val callRepository: com.callflow.app.data.repository.OfflineCallRepository) : ViewModel() {
+class LeadsViewModel @Inject constructor(private val repository: LeadRepository, prioritize: PrioritizeCallingQueue, private val api: CallFlowApi, private val callRepository: com.callflow.app.data.repository.OfflineCallRepository) : ViewModel() {
     val manualCallSaving = MutableStateFlow(false)
     val manualCallError = MutableStateFlow<String?>(null)
     fun clearManualCallError() { manualCallError.value = null }
@@ -130,7 +170,14 @@ class LeadsViewModel @Inject constructor(repository: LeadRepository, prioritize:
         val (source, outcomes, callFilters) = leadData
         val (invites, inviteError, options) = invitationData
         val prioritized = prioritize(source) + source.filter(Lead::doNotCall).sortedByDescending(Lead::updatedAt)
+        val now = java.time.Instant.now()
+        val inTab = { lead: Lead -> filter.tab == LeadTab.ALL || lead.leadTab(now) == filter.tab }
         val filtered = prioritized.asSequence()
+            .filter(inTab)
+            .filter { lead -> filter.statuses.isEmpty() || filter.statuses.any { matchesLeadStatus(lead, outcomes[lead.id], it) } }
+            .filter { lead -> filter.tags.isEmpty() || lead.tags.any { tag -> filter.tags.any { it.equals(tag, true) } } }
+            .filter { lead -> filter.fields.all { (key, value) -> value.isBlank() || lead.fieldValue(key)?.contains(value.trim(), ignoreCase = true) == true } }
+            .filter { lead -> !filter.notContactedOnly || (callStats[lead.id]?.attempts ?: 0) == 0 }
             .filter { lead -> q.isBlank() || listOf(lead.name, lead.displayPhone, lead.company.orEmpty(), lead.city.orEmpty(), lead.campaignId.orEmpty(), lead.quality.orEmpty(), lead.score.toString()).any { it.contains(q, ignoreCase = true) } }
             .filter { lead -> matchesLeadStatusDate(lead, outcomes[lead.id], filter.stage, filter.startDate, filter.endDate) }
             .filter { lead -> matchesLeadStatus(lead, outcomes[lead.id], filter.stage) }
@@ -152,7 +199,10 @@ class LeadsViewModel @Inject constructor(repository: LeadRepository, prioritize:
             "LAST_CONTACT" -> filtered.sortByDescending { callStats[it.id]?.lastContactedAt ?: java.time.Instant.EPOCH }
         }
         val activeCount = listOf(filter.session, filter.confirmation, filter.stage, filter.source, filter.quality, filter.city, filter.score, filter.callability, filter.duplicates, filter.contactStatus).count { it != "ALL" } +
-            (if (filter.dateMode != LeadDateMode.NONE) 1 else 0) + (if (filter.sort != "PRIORITY") 1 else 0)
+            (if (filter.dateMode != LeadDateMode.NONE) 1 else 0) + (if (filter.sort != "PRIORITY") 1 else 0) +
+            (if (filter.statuses.isNotEmpty()) 1 else 0) + (if (filter.tags.isNotEmpty()) 1 else 0) + filter.fields.values.count(String::isNotBlank) + (if (filter.notContactedOnly) 1 else 0)
+        if (filter.tab == LeadTab.DUE) filtered.sortBy { it.nextFollowUpAt ?: java.time.Instant.MAX }
+        if (filter.tab == LeadTab.SCHEDULED) filtered.sortBy { it.nextFollowUpAt ?: java.time.Instant.MAX }
         val todayStart = java.time.Instant.now().atZone(ZoneId.systemDefault()).toLocalDate().atStartOfDay(ZoneId.systemDefault()).toInstant()
         LeadsUiState(
             callStatusFilters = callFilters, latestCallOutcomes = outcomes,
@@ -166,6 +216,10 @@ class LeadsViewModel @Inject constructor(repository: LeadRepository, prioritize:
             selectedScore = filter.score, selectedCallability = filter.callability, selectedDuplicates = filter.duplicates, selectedContactStatus = filter.contactStatus, selectedSort = filter.sort,
             sources = source.mapNotNull(Lead::campaignId).filter(String::isNotBlank).distinct().sorted(), qualities = source.mapNotNull(Lead::quality).filter(String::isNotBlank).distinct().sorted(),
             cities = source.mapNotNull(Lead::city).filter(String::isNotBlank).distinct().sorted(), activeFilterCount = activeCount, contactStats = callStats,
+            tab = filter.tab, dueCount = source.count { it.leadTab(now) == LeadTab.DUE }, scheduledCount = source.count { it.leadTab(now) == LeadTab.SCHEDULED }, allCount = source.size,
+            selectedStatuses = filter.statuses, selectedTags = filter.tags, allTags = source.flatMap(Lead::tags).filter(String::isNotBlank).distinctBy { it.lowercase() }.sortedBy { it.lowercase() },
+            statusChoices = (source.map { it.stageId }.filter(String::isNotBlank).distinct().sorted().map { it to it.displayStageLabel() } + callFilters).distinctBy { it.first.uppercase() },
+            fieldFilters = filter.fields, notContactedOnly = filter.notContactedOnly,
             neverContacted = source.count { (callStats[it.id]?.attempts ?: 0) == 0 }, overdue = source.count { it.nextFollowUpAt?.isBefore(todayStart) == true },
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), LeadsUiState())
@@ -191,8 +245,24 @@ class LeadsViewModel @Inject constructor(repository: LeadRepository, prioritize:
         filters.value = filters.value.copy(startDate = from, endDate = to, dateMode = LeadDateMode.CUSTOM)
     }
     fun clearDateFilter() { filters.value = filters.value.copy(startDate = null, endDate = null, dateMode = LeadDateMode.NONE) }
-    fun clearAllFilters() { filters.value = LeadFilters() }
+    fun clearAllFilters() { filters.value = LeadFilters(tab = filters.value.tab) }
+    fun addLead(name: String, phone: String, company: String, city: String, onResult: (String?) -> Unit) { viewModelScope.launch {
+        val result = runCatching { repository.createLead(com.callflow.app.core.model.NewLead(name.trim(), phone.trim(), company.trim().ifBlank { null }, city.trim().ifBlank { null })) }
+        onResult(when (val value = result.getOrNull()) {
+            is com.callflow.app.core.model.CreateLeadResult.Created -> null
+            is com.callflow.app.core.model.CreateLeadResult.Duplicate -> "This number already belongs to ${value.existing.name}"
+            is com.callflow.app.core.model.CreateLeadResult.Invalid -> value.reason
+            null -> result.exceptionOrNull()?.message ?: "Could not add lead"
+        })
+    } }
+    fun setTab(value: LeadTab) { filters.value = filters.value.copy(tab = value) }
+    fun setStatuses(value: Set<String>) { filters.value = filters.value.copy(statuses = value) }
+    fun setTags(value: Set<String>) { filters.value = filters.value.copy(tags = value) }
+    fun setFieldFilter(key: String, value: String) { filters.value = filters.value.copy(fields = filters.value.fields + (key to value)) }
+    fun setNotContactedOnly(value: Boolean) { filters.value = filters.value.copy(notContactedOnly = value) }
 }
+
+internal fun String.displayStageLabel() = replace('_', ' ').replace('-', ' ').lowercase().split(' ').filter(String::isNotBlank).joinToString(" ") { it.replaceFirstChar(Char::uppercase) }
 
 private fun Lead.isNew() = stageId.contains("new", ignoreCase = true)
 private fun Lead.matchesScore(filter: String) = when (filter) {

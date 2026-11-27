@@ -1,5 +1,7 @@
 package com.callflow.app.ui.operations
 
+import androidx.compose.material.icons.outlined.DateRange
+import androidx.compose.material.icons.outlined.Schedule
 import android.Manifest
 import android.os.Build
 import android.content.pm.PackageManager
@@ -268,8 +270,7 @@ private val formatter = DateTimeFormatter.ofPattern("dd MMM, HH:mm").withZone(Zo
         }
         if (range == "Custom") item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = { showCallDatePicker(context, fromDate ?: LocalDate.now()) { fromDate = it; if (toDate != null && it > toDate) toDate = it } }, modifier = Modifier.weight(1f).height(38.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text(fromDate?.format(DateTimeFormatter.ofPattern("dd MMM")) ?: "FROM", style = MaterialTheme.typography.labelMedium) }
-                OutlinedButton(onClick = { showCallDatePicker(context, toDate ?: LocalDate.now()) { toDate = it; if (fromDate != null && it < fromDate) fromDate = it } }, modifier = Modifier.weight(1f).height(38.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text(toDate?.format(DateTimeFormatter.ofPattern("dd MMM")) ?: "TO", style = MaterialTheme.typography.labelMedium) }
+                OutlinedButton(onClick = { com.callflow.app.ui.redesign.DateRangePickerController.pick(fromDate, toDate) { from, to -> fromDate = from; toDate = to } }, modifier = Modifier.fillMaxWidth().height(38.dp)) { Icon(Icons.Outlined.DateRange, null, Modifier.size(16.dp)); Text("  " + if (fromDate == null) "SELECT START – END DATE" else "${fromDate?.format(DateTimeFormatter.ofPattern("dd MMM"))} – ${(toDate ?: fromDate)?.format(DateTimeFormatter.ofPattern("dd MMM"))}", style = MaterialTheme.typography.labelMedium) }
             }
         }
         if (showAnalysis) {
@@ -481,9 +482,6 @@ private fun AnalysisSummaryRow(label: String, value: String) {
     }
 }
 
-private fun showCallDatePicker(context: android.content.Context, initial: LocalDate, onSelected: (LocalDate) -> Unit) {
-    DatePickerDialog(com.callflow.app.ui.theme.themedDialogContext(context), { _, year, month, day -> onSelected(LocalDate.of(year, month + 1, day)) }, initial.year, initial.monthValue - 1, initial.dayOfMonth).show()
-}
 
 private fun com.callflow.app.core.model.CallRecord.talkSeconds(): Long = answeredAt?.let { start -> endedAt?.epochSecond?.minus(start.epochSecond) }?.coerceAtLeast(0) ?: 0
 
@@ -532,8 +530,7 @@ private fun com.callflow.app.core.model.CallRecord.talkSeconds(): Long = answere
         item { LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(listOf("Overview", "Performance", "Calls", "Leads", "Follow-ups", "Shift")) { value -> FilterChip(reportType == value, { reportType = value }, label = { Text(value) }) } } }
         item { LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { items(listOf("Today", "7 days", "30 days", "Custom", "All time")) { value -> FilterChip(range == value, { range = value }, label = { Text(value) }) } } }
         if (range == "Custom") item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { showCallDatePicker(context, fromDate ?: LocalDate.now()) { fromDate = it; if (toDate != null && it > toDate) toDate = it } }, modifier = Modifier.weight(1f)) { Text(fromDate?.format(DateTimeFormatter.ofPattern("dd MMM yyyy")) ?: "FROM DATE") }
-            OutlinedButton(onClick = { showCallDatePicker(context, toDate ?: LocalDate.now()) { toDate = it; if (fromDate != null && it < fromDate) fromDate = it } }, modifier = Modifier.weight(1f)) { Text(toDate?.format(DateTimeFormatter.ofPattern("dd MMM yyyy")) ?: "TO DATE") }
+            OutlinedButton(onClick = { com.callflow.app.ui.redesign.DateRangePickerController.pick(fromDate, toDate) { from, to -> fromDate = from; toDate = to } }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Outlined.DateRange, null, Modifier.size(16.dp)); Text("  " + if (fromDate == null) "SELECT START – END DATE" else "${fromDate?.format(DateTimeFormatter.ofPattern("dd MMM yyyy"))} – ${(toDate ?: fromDate)?.format(DateTimeFormatter.ofPattern("dd MMM yyyy"))}", style = MaterialTheme.typography.labelMedium) }
         } }
         item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) { ReportMetric("Calls", totalInRange, Modifier.weight(1f)); ReportMetric("Connected", connected, Modifier.weight(1f)); ReportMetric("Leads", state.leads.count { it.updatedAt >= start }, Modifier.weight(1f)); ReportMetric("Due", pendingFollowUps, Modifier.weight(1f)) } }
         item { LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -776,7 +773,7 @@ internal fun formatDuration(seconds: Long): String {
     }
 }
 
-@Composable fun MoreScreen(employeeName: String, employeePhone: String?, onProfile: () -> Unit, onReports: () -> Unit, onTeamContent: () -> Unit, onSettings: () -> Unit, onLogout: () -> Unit) {
+@Composable fun MoreScreen(employeeName: String, employeePhone: String?, onProfile: () -> Unit, onReports: () -> Unit, onTeamContent: () -> Unit, onSettings: () -> Unit, onLogout: () -> Unit, onFollowUps: () -> Unit = {}) {
     val legacyPhone = employeeName.filter(Char::isDigit).takeIf { it.length >= 10 }
     val profileName = if (legacyPhone != null && employeePhone.isNullOrBlank()) "Salesperson" else employeeName.ifBlank { "Salesperson" }
     val profilePhone = employeePhone?.ifBlank { null } ?: legacyPhone
@@ -789,6 +786,7 @@ internal fun formatDuration(seconds: Long): String {
             Column(Modifier.weight(1f)) { Text(profileName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); Text(profilePhone ?: "Mobile number unavailable", color = Slate); Text("View profile", color = Indigo, style = MaterialTheme.typography.labelMedium) }
             Icon(Icons.Outlined.ChevronRight, "Open profile")
         } } }
+        item { MenuRow("Follow-ups", "Due and upcoming call reminders", Icons.Outlined.Schedule, onFollowUps) }
         item { MenuRow("Reports", "All calls, leads and follow-up records with filters", Icons.Outlined.Assessment, onReports) }
         item { MenuRow("Team Hub", "Announcements and approved call scripts", Icons.Outlined.Campaign, onTeamContent) }
         item { MenuRow("Sync status", "CRM sync, pending and failed records", Icons.Outlined.Refresh, onSettings) }

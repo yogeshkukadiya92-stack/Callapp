@@ -110,7 +110,7 @@ import com.callflow.app.ui.theme.Slate
 private data class Destination(val route: String, val label: String, val icon: ImageVector)
 private val destinations = listOf(
     Destination("calls", "Call History", Icons.Outlined.Call), Destination("home", "Analytics", Icons.Outlined.Analytics),
-    Destination("leads", "My Leads", Icons.Outlined.People), Destination("followups", "Follow-ups", Icons.Outlined.Schedule),
+    Destination("leads", "My Leads", Icons.Outlined.People), Destination("contacts", "Contacts", Icons.Outlined.ContactPhone),
     Destination("more", "Menu", Icons.Outlined.Menu),
 )
 
@@ -142,6 +142,7 @@ fun CallFlowApp(sessionViewModel: AppSessionViewModel = hiltViewModel()) = CallF
 @Composable
 private fun MainNavigation(employeeName: String, employeePhone: String?, onLogout: () -> Unit, postCallViewModel: PostCallNavigationViewModel = hiltViewModel(), permissionCallsViewModel: CallsViewModel = hiltViewModel()) {
     val nav = rememberNavController()
+    com.callflow.app.ui.redesign.DateRangePickerHost()
     val backStack by nav.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
     if (currentRoute != "settings") {
@@ -261,8 +262,9 @@ private fun MainNavigation(employeeName: String, employeePhone: String?, onLogou
                 }
             }, onOpenLead = { nav.navigate("lead/$it") }, showPostCallNote = entry.arguments?.getBoolean("postCall") == true, onAddResult = { leadId, callId -> nav.navigate("disposition/$leadId/$callId") }) }
             composable("manual-dial") { ManualDialScreen(onBack = { nav.navigateUp() }, onOpenLeadCall = { nav.navigate("call/$it") }) }
+            composable("contacts") { com.callflow.app.ui.contacts.ContactsScreen(onOpenLead = { nav.navigate("lead/$it") }) }
             composable("followups") { FollowUpsScreen(onOpenLead = { nav.navigate("lead/$it") }, onCallLead = { nav.navigate("call/$it") }) }
-            composable("more") { MoreScreen(employeeName = employeeName, employeePhone = employeePhone, onProfile = { nav.navigate("profile") }, onReports = { nav.navigate("reports") }, onTeamContent = { nav.navigate("team-content") }, onSettings = { nav.navigate("settings") }, onLogout = onLogout) }
+            composable("more") { MoreScreen(employeeName = employeeName, employeePhone = employeePhone, onProfile = { nav.navigate("profile") }, onReports = { nav.navigate("reports") }, onTeamContent = { nav.navigate("team-content") }, onSettings = { nav.navigate("settings") }, onLogout = onLogout, onFollowUps = { nav.navigate("followups") }) }
             composable("profile") { ProfileScreen(employeeName, employeePhone, onBack = { nav.navigateUp() }) }
             composable("reports") { ReportsScreen(onBack = { nav.navigateUp() }) }
             composable("team-content") { TeamContentScreen(onBack = { nav.navigateUp() }) }

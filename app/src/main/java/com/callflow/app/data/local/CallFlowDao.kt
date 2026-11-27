@@ -145,6 +145,15 @@ interface CallFlowDao {
     @Query("SELECT * FROM calls ORDER BY startedAt DESC LIMIT :limit")
     fun observeRecentCalls(limit: Int = 250): Flow<List<CallEntity>>
 
+    @Query("DELETE FROM call_events WHERE callId LIKE 'skipped-%'")
+    suspend fun clearSkippedCallLogMarkers()
+
+    @Query("SELECT DISTINCT phoneAccountId FROM calls WHERE phoneAccountId IS NOT NULL AND phoneAccountId != ''")
+    suspend fun distinctCallPhoneAccountIds(): List<String>
+
+    @Query("UPDATE calls SET simSlot = :slot, simLabel = COALESCE(:label, simLabel) WHERE phoneAccountId = :accountId AND (simSlot IS NOT :slot)")
+    suspend fun updateCallSimForAccount(accountId: String, slot: Int?, label: String?): Int
+
     @Query("SELECT * FROM calls ORDER BY startedAt DESC")
     fun observeCallHistory(): Flow<List<CallEntity>>
 

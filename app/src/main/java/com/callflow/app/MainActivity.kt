@@ -43,6 +43,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         if (com.callflow.app.data.session.ThemePreferences(this).currentMode == com.callflow.app.data.session.ThemeMode.LIGHT) {
             setTheme(com.callflow.app.R.style.Theme_CallFlow_Light)
+        } else {
+            setTheme(com.callflow.app.R.style.Theme_CallFlow)
         }
         super.onCreate(savedInstanceState)
         callTrackingDisclosureAccepted = getSharedPreferences("callflow_privacy", MODE_PRIVATE).getBoolean("call_tracking_disclosure_v1", false)

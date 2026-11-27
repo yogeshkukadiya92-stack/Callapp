@@ -159,7 +159,7 @@ fun CallCard(call: CallRecord, name: String?, note: String?, onOpen: () -> Unit,
     SoftCard(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp), onClick = onOpen) {
         Column {
             Row(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp), verticalAlignment = Alignment.Top) {
-                Box(Modifier.size(36.dp).background(color.copy(alpha = .15f), CircleShape), contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(18.dp), tint = color) }
+                IconBadge(icon, color, 40.dp)
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text(name ?: call.phone, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (name != null) Text(call.phone, color = Slate, style = MaterialTheme.typography.bodySmall)

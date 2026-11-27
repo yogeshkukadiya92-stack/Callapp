@@ -10,7 +10,9 @@ class ThemePreferences(context: Context) {
     val currentMode: ThemeMode
         get() = when (preferences.getString("mode", null)) {
             ThemeMode.LIGHT.name -> ThemeMode.LIGHT
-            else -> ThemeMode.DARK
+            ThemeMode.DARK.name -> ThemeMode.DARK
+            // No choice saved yet: start in light mode.
+            else -> ThemeMode.LIGHT
         }
 
     fun setMode(mode: ThemeMode) {

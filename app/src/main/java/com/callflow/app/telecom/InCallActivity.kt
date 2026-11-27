@@ -62,6 +62,8 @@ class InCallActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         if (com.callflow.app.data.session.ThemePreferences(this).currentMode == com.callflow.app.data.session.ThemeMode.LIGHT) {
             setTheme(com.callflow.app.R.style.Theme_CallFlow_Light)
+        } else {
+            setTheme(com.callflow.app.R.style.Theme_CallFlow)
         }
         super.onCreate(savedInstanceState)
         if (android.os.Build.VERSION.SDK_INT >= 27) {

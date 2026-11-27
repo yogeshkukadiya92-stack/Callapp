@@ -127,15 +127,6 @@ internal fun CallFilterChips(filter: CallFilter, methods: List<String>, onOpenFi
     })
 }
 
-internal fun pickCustomRange(context: android.content.Context, filter: CallFilter, onPicked: (CallFilter) -> Unit) {
-    val themed = com.callflow.app.ui.theme.themedDialogContext(context)
-    val start = filter.customFrom
-    DatePickerDialog(themed, { _, y, m, d ->
-        val from = LocalDate.of(y, m + 1, d)
-        DatePickerDialog(themed, { _, y2, m2, d2 -> onPicked(filter.copy(duration = DurationPreset.CUSTOM, customFrom = from, customTo = LocalDate.of(y2, m2 + 1, d2))) }, from.year, from.monthValue - 1, from.dayOfMonth).apply { setTitle("To date"); show() }
-    }, start.year, start.monthValue - 1, start.dayOfMonth).apply { setTitle("From date"); show() }
-}
-
 private data class Metric(val kind: CallKind?, val label: String, val icon: ImageVector, val tint: Color, val count: Int?, val seconds: Long?, val route: String)
 
 @Composable
@@ -173,6 +164,7 @@ fun AnalyticsScreen(onOpenKind: (CallKind) -> Unit, onOpenWorkIdle: () -> Unit, 
         item { DateRangeLine(filter) }
         item { UnderlineTabs(listOf("Summary", "Analysis"), tab, { tab = it }) }
         if (tab == 0) {
+            item { SummaryHero(calls) }
             items(metrics.chunked(2), key = { it.first().route }, contentType = { "metric-row" }) { row ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     row.forEach { metric ->
@@ -189,12 +181,12 @@ fun AnalyticsScreen(onOpenKind: (CallKind) -> Unit, onOpenWorkIdle: () -> Unit, 
 @Composable
 private fun MetricCard(metric: Metric, modifier: Modifier, onClick: () -> Unit) = SoftCard(modifier, onClick) {
     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(metric.icon, null, Modifier.size(24.dp), tint = metric.tint)
-            Text(metric.label, style = MaterialTheme.typography.labelMedium, maxLines = 2)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            IconBadge(metric.icon, metric.tint)
+            Text(metric.label, style = MaterialTheme.typography.labelMedium, color = Slate, maxLines = 2)
         }
-        metric.count?.let { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Icon(Icons.Outlined.PhoneInTalk, null, Modifier.size(16.dp)); Text(it.toString(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) } }
-        metric.seconds?.let { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Icon(Icons.Outlined.Timer, null, Modifier.size(16.dp)); Text(hm(it), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold) } }
+        metric.count?.let { Text(it.toString(), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
+        metric.seconds?.let { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Icon(Icons.Outlined.Timer, null, Modifier.size(14.dp), tint = Slate); Text(hm(it), style = if (metric.count == null) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = if (metric.count == null) MaterialTheme.colorScheme.onSurface else Slate) } }
         if (metric.count == null && metric.seconds == null) Spacer(Modifier.height(16.dp))
     }
 }
@@ -362,3 +354,28 @@ internal fun CallRecord.directionColor(): Color = when {
     else -> OutgoingOrange
 }
 
+
+@Composable
+private fun SummaryHero(calls: List<CallRecord>) {
+    val connected = calls.count { it.status == com.callflow.app.core.model.CallStatus.CONNECTED }
+    val rate = if (calls.isEmpty()) 0 else connected * 100 / calls.size
+    GradientHero(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+        Row(Modifier.fillMaxWidth().padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("TOTAL CALLS", color = Color.White.copy(alpha = .75f), style = MaterialTheme.typography.labelMedium)
+                Text(calls.size.toString(), color = Color.White, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                Text("Talk time ${hm(calls.sumOf { it.talkSeconds() })}", color = Color.White.copy(alpha = .85f), style = MaterialTheme.typography.labelLarge)
+            }
+            Box(Modifier.size(78.dp), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.fillMaxSize()) {
+                    drawArc(Color.White.copy(alpha = .22f), 0f, 360f, false, style = Stroke(16f))
+                    drawArc(Color.White, -90f, 360f * rate / 100f, false, style = Stroke(16f, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("$rate%", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("connected", color = Color.White.copy(alpha = .8f), style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}

@@ -161,21 +161,73 @@ class CallLogImporter @Inject constructor(
     @Suppress("DEPRECATION")
     private fun resolveSim(accountId: String?, component: String?): SimDetails {
         if (accountId.isNullOrBlank()) return SimDetails(null, null)
-        var accountLabel: String? = null
-        runCatching {
-            val componentName = component?.let(ComponentName::unflattenFromString)
-            if (componentName != null) accountLabel = context.getSystemService(TelecomManager::class.java)?.getPhoneAccount(PhoneAccountHandle(componentName, accountId))?.label?.toString()
-        }
+        val telecom = context.getSystemService(TelecomManager::class.java)
+        val handle = component?.let(ComponentName::unflattenFromString)?.let { PhoneAccountHandle(it, accountId) }
+        val accountLabel = runCatching { handle?.let { telecom?.getPhoneAccount(it)?.label?.toString() } }.getOrNull()
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return SimDetails(null, accountLabel)
         return runCatching {
-            val subscriptions = context.getSystemService(SubscriptionManager::class.java)?.activeSubscriptionInfoList.orEmpty()
-            val exact = subscriptions.firstOrNull { it.subscriptionId.toString() == accountId }
-                ?: subscriptions.firstOrNull { it.iccId?.isNotBlank() == true && it.iccId == accountId }
-            val slotFallback = accountId.toIntOrNull()?.takeIf { it in 0..3 }?.let { slot -> subscriptions.firstOrNull { it.simSlotIndex == slot } }
-            val selected = exact ?: slotFallback ?: subscriptions.singleOrNull()
-            val resolvedSlot = selected?.simSlotIndex?.takeIf { it >= 0 }?.plus(1) ?: accountId.toIntOrNull()?.takeIf { it in 0..3 }?.plus(1)
-            SimDetails(resolvedSlot, selected?.displayName?.toString()?.ifBlank { null } ?: selected?.carrierName?.toString()?.ifBlank { null } ?: accountLabel)
-        }.getOrDefault(SimDetails(accountId.toIntOrNull()?.takeIf { it in 0..3 }?.plus(1), accountLabel))
+            val subscriptionManager = context.getSystemService(SubscriptionManager::class.java)
+            val subscriptions = subscriptionManager?.activeSubscriptionInfoList.orEmpty()
+            // 1. Android's own call-account → SIM mapping (API 30+). Works with ICCID-style
+            //    account IDs on Samsung/Xiaomi where ICCID is hidden from apps.
+            val platformSubId = if (handle != null && android.os.Build.VERSION.SDK_INT >= 30) runCatching {
+                context.getSystemService(android.telephony.TelephonyManager::class.java)?.getSubscriptionId(handle)
+            }.getOrNull()?.takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID } else null
+            val selected = platformSubId?.let { id -> subscriptions.firstOrNull { it.subscriptionId == id } }
+                // 2. Account ID equal to the subscription ID.
+                ?: subscriptions.firstOrNull { it.subscriptionId.toString() == accountId }
+                // 3. Account ID equal to (or a prefix-variant of) the ICCID.
+                ?: subscriptions.firstOrNull { sub -> sub.iccId?.takeIf { it.length >= 10 }?.let { iccid -> accountId.startsWith(iccid) || iccid.startsWith(accountId) } == true }
+                // 4. A single-SIM phone can only have used that SIM.
+                ?: subscriptions.singleOrNull()?.takeIf { (subscriptionManager?.activeSubscriptionInfoCountMax ?: 2) <= 1 }
+            // 5. Some OEMs use the slot index ("0"/"1") as the account ID. Only trust that when
+            //    no subscription uses the same number as its ID, so SIMs are never swapped.
+            val slotIndexId = accountId.toIntOrNull()?.takeIf { id -> id in 0..1 && subscriptions.none { it.subscriptionId == id } }
+            val slot = selected?.simSlotIndex?.takeIf { it >= 0 }?.plus(1)
+                ?: platformSubId?.let { SubscriptionManager.getSlotIndex(it) }?.takeIf { it >= 0 }?.plus(1)
+                ?: slotIndexId?.plus(1)
+            // Never guess: an unknown SIM stays unknown, so a SIM-specific choice excludes it.
+            SimDetails(slot, selected?.displayName?.toString()?.ifBlank { null } ?: selected?.carrierName?.toString()?.ifBlank { null } ?: accountLabel)
+        }.getOrDefault(SimDetails(null, accountLabel))
+    }
+
+    /**
+     * After the business SIM changes, calls skipped as "other SIM" must be read again, and
+     * already-saved calls re-checked, so only the newly selected SIM's calls appear.
+     */
+    suspend fun onSimSelectionChanged(): Int = withContext(Dispatchers.IO) {
+        importMutex.withLock {
+            dao.clearSkippedCallLogMarkers()
+            cursorStore.updateLastImportedAt(0L)
+        }
+        repairSimSlots()
+        var imported = 0
+        // Re-scan in bounded batches; markers make repeated rows a no-op.
+        repeat(20) { val count = importNewCalls(); imported += count; if (count == 0) return@withContext imported }
+        imported
+    }
+
+    /**
+     * Re-checks the SIM of calls already saved by older versions, whose SIM detection could
+     * put a SIM 2 call on SIM 1. Uses the call log's account component for each account ID.
+     */
+    suspend fun repairSimSlots(): Int = withContext(Dispatchers.IO) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) return@withContext 0
+        val components = HashMap<String, String?>()
+        runCatching {
+            context.contentResolver.query(CallLog.Calls.CONTENT_URI, arrayOf(CallLog.Calls.PHONE_ACCOUNT_ID, CallLog.Calls.PHONE_ACCOUNT_COMPONENT_NAME), null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val id = cursor.getString(0) ?: continue
+                    if (id !in components) components[id] = cursor.getString(1)
+                }
+            }
+        }
+        var changed = 0
+        dao.distinctCallPhoneAccountIds().forEach { accountId ->
+            val sim = resolveSim(accountId, components[accountId])
+            changed += dao.updateCallSimForAccount(accountId, sim.slot, sim.label)
+        }
+        changed
     }
 
     private data class SimDetails(val slot: Int?, val label: String?)

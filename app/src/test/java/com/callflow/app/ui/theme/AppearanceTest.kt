@@ -18,7 +18,8 @@ class AppearanceTest {
     @Test fun appearanceSurvivesNewStoreInstancesAndCanSwitchBack() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         context.getSharedPreferences("callflow_appearance", 0).edit().clear().commit()
-        assertEquals(ThemeMode.DARK, ThemePreferences(context).currentMode)
+        // No saved choice: the app starts in light mode.
+        assertEquals(ThemeMode.LIGHT, ThemePreferences(context).currentMode)
         ThemePreferences(context).setMode(ThemeMode.LIGHT)
         assertEquals(ThemeMode.LIGHT, ThemePreferences(context).currentMode)
         ThemePreferences(context).setMode(ThemeMode.DARK)

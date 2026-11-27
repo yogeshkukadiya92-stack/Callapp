@@ -74,6 +74,7 @@ import com.callflow.app.telecom.PostCallTarget
         refreshInProgress.value = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                callLogImporter.repairSimSlots()
                 if (callLogImporter.importNewCalls() > 0) {
                     com.callflow.app.sync.SyncWorker.syncNow(appContext)
                 }
@@ -252,6 +253,7 @@ data class AssignmentAvailabilityUiState(
     private val callIntegration: CallIntegrationManager,
     private val dao: CallFlowDao,
     private val simPreferenceStore: com.callflow.app.data.session.SimPreferenceStore,
+    private val callLogImporter: com.callflow.app.telecom.CallLogImporter,
 ) : ViewModel() {
     val serverBackupState = serverBackup.state
     fun retryServerBackup() = com.callflow.app.data.backup.ServerBackupWorker.enqueue(backupContext)
@@ -275,9 +277,12 @@ data class AssignmentAvailabilityUiState(
     fun selectSimSlot(slot: Int, subscriptionId: String? = null, label: String? = null) {
         viewModelScope.launch {
             simPreferenceStore.setSimSyncSlot(slot, subscriptionId, label)
+            // Fix SIM of saved calls first, then drop queued uploads from the other SIM.
+            callLogImporter.onSimSelectionChanged()
             if (slot in 1..2) {
                 dao.purgePendingCallSyncEventsForOtherSims(slot)
             }
+            com.callflow.app.sync.SyncWorker.syncNow(backupContext)
         }
     }
     private fun readPermissions() = PermissionSummary(permissionManager.callTrackingRole(), permissionManager.notifications(), permissionManager.callPermission(), permissionManager.callLogPermission())

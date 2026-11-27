@@ -138,8 +138,25 @@ fun <T> RadioSheet(title: String, options: List<T>, selected: T, label: (T) -> S
 @Composable
 fun SoftCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable () -> Unit) = Surface(
     modifier = modifier.then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
-    shape = RoundedCornerShape(14.dp),
+    shape = RoundedCornerShape(18.dp),
     color = MaterialTheme.colorScheme.surface,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f)),
-    shadowElevation = 1.dp,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = .45f)),
+    shadowElevation = 2.dp,
+) { content() }
+
+/** Rounded tinted square behind an icon — the premium "badge" used on cards. */
+@Composable
+fun IconBadge(icon: ImageVector, tint: Color, size: androidx.compose.ui.unit.Dp = 36.dp) = Box(
+    Modifier.size(size).background(tint.copy(alpha = .14f), RoundedCornerShape(11.dp)),
+    contentAlignment = Alignment.Center,
+) { Icon(icon, null, Modifier.size(size * .55f), tint = tint) }
+
+/** Indigo → violet gradient card for headline numbers. */
+@Composable
+fun GradientHero(modifier: Modifier = Modifier, content: @Composable () -> Unit) = Box(
+    modifier
+        .background(
+            androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF4F46E5), Color(0xFF7C3AED), Color(0xFFA855F7))),
+            RoundedCornerShape(22.dp),
+        )
 ) { content() }

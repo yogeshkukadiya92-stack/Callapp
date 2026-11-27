@@ -126,9 +126,7 @@ fun LeadsScreen(onLeadClick: (String) -> Unit, onCallLead: (String) -> Unit, vie
         DatePickerDialog(com.callflow.app.ui.theme.themedDialogContext(context), { _, year, month, day -> onSelected(LocalDate.of(year, month + 1, day)) }, initial.year, initial.monthValue - 1, initial.dayOfMonth).show()
     }
     fun openCustomDateDialog() {
-        draftStartDate = state.startDate ?: LocalDate.now()
-        draftEndDate = state.endDate ?: draftStartDate
-        customDateDialogOpen = true
+        com.callflow.app.ui.redesign.DateRangePickerController.pick(state.startDate, state.endDate) { from, to -> viewModel.setCustomDateRange(from, to) }
     }
     if (advancedFiltersOpen) {
         AlertDialog(

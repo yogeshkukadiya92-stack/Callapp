@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import javax.inject.Inject
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -58,12 +59,50 @@ import com.callflow.app.telecom.PostCallTarget
     val leadNames = dao.observeRecentCallLeadNames(Int.MAX_VALUE).map { values -> values.associate { it.id to it.name } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyMap())
     private val contactRefreshTrigger = MutableStateFlow(0)
-    val contactNames = combine(calls, contactRefreshTrigger) { callList, _ ->
-        callList.map { it.phone }.distinct().mapNotNull { phone ->
-            contacts.resolveContactName(phone)?.let { name -> phone to name }
-        }.toMap()
-    }.flowOn(Dispatchers.IO)
+    /** last 10 digits → saved contact name, read once from the phone book (one query). */
+    private val contactBook = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val contactObserver = object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) { contactRefreshTrigger.value++ }
+    }
+    val contactNames = combine(calls, contactBook) { callList, book ->
+        if (book.isEmpty()) emptyMap() else callList.asSequence().map { it.phone }.distinct()
+            .mapNotNull { phone -> book[phone.filter(Char::isDigit).takeLast(10)]?.let { phone to it } }.toMap()
+    }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyMap())
+
+    private fun loadContactBook(): Map<String, String> {
+        if (androidx.core.content.ContextCompat.checkSelfPermission(appContext, android.Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return emptyMap()
+        val book = HashMap<String, String>()
+        runCatching {
+            appContext.contentResolver.query(
+                android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER, android.provider.ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER, android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY),
+                null, null, null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(2)?.trim()?.takeIf(String::isNotBlank) ?: continue
+                    listOfNotNull(cursor.getString(0), cursor.getString(1)).forEach { number ->
+                        // Ignores spaces, dashes and +91/0 prefixes in how the number was saved.
+                        val key = number.filter(Char::isDigit).takeLast(10)
+                        if (key.length >= 7) book.putIfAbsent(key, name)
+                    }
+                }
+            }
+        }
+        return book
+    }
+
+    init {
+        runCatching { appContext.contentResolver.registerContentObserver(android.provider.ContactsContract.Contacts.CONTENT_URI, true, contactObserver) }
+        viewModelScope.launch {
+            contactRefreshTrigger.collect { contactBook.value = withContext(Dispatchers.IO) { loadContactBook() } }
+        }
+    }
+
+    override fun onCleared() {
+        runCatching { appContext.contentResolver.unregisterContentObserver(contactObserver) }
+        super.onCleared()
+    }
     fun observeLatestCallNotePreview(callId: String) = dao.observeLatestCallNotePreview(callId)
     val analysis = calls.map { values: List<CallRecord> -> CallAnalysisCalculator.calculate(values) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), CallAnalysis())

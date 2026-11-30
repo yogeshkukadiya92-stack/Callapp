@@ -158,7 +158,7 @@ fun LeadsScreen(onLeadClick: (String) -> Unit, onCallLead: (String) -> Unit, vie
             title = { Text("Custom date range") },
             text = {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(if (state.selectedFilter.startsWith(CALL_STATUS_PREFIX)) "Filter by the latest call status update date, including both dates." else "Show assigned leads by creation date (last modified date when unavailable). Both dates are included.", color = Slate)
+                    Text("Show assigned leads by creation date (last modified date when unavailable). Both dates are included.", color = Slate)
                     OutlinedButton(
                         onClick = { pickDate(draftStartDate) { selected -> draftStartDate = selected; if (draftEndDate.isBefore(selected)) draftEndDate = selected } },
                         modifier = Modifier.fillMaxWidth(),

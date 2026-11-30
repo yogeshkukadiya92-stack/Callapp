@@ -21,7 +21,7 @@ fun SignupScreen(onBack: () -> Unit, onCreated: (String) -> Unit, viewModel: Sig
         if (state.signedIn) { val email = state.email; viewModel.reset(); onCreated(email) }
     }
     BackHandler { if (!state.loading) { viewModel.reset(); onBack() } }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(if (state.confirmationRequired) "Check your email" else if (state.created) "Your workspace is ready" else "Create your account", style = MaterialTheme.typography.headlineLarge)
         if (state.created) {
             Text(if (state.confirmationRequired) "Open the confirmation link sent to ${state.email}, then sign in to start using your workspace." else state.error ?: "Account created for ${state.email}. Sign in to start using your personal workspace.")

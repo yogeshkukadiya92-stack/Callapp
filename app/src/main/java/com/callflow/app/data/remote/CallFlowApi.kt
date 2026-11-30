@@ -136,6 +136,7 @@ data class DeltaSyncResponse(
     val deletedFollowUpIds: List<String> = emptyList(),
     val nextCursor: String,
     val serverTimestamp: String,
+    val hasMore: Boolean = false,
 )
 
 @JsonClass(generateAdapter = true)

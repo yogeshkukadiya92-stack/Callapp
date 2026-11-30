@@ -339,6 +339,11 @@ internal fun CustomNoteFields(values: Map<String, String>, onValue: (String, Str
     val context = androidx.compose.ui.platform.LocalContext.current
     val store = remember { com.callflow.app.data.session.CustomNoteFieldStore(context) }
     var fields by remember { mutableStateOf(store.fields()) }
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    androidx.compose.material3.TextButton(onClick = { expanded = !expanded }) {
+        Text(if (expanded) "Hide lead details" else "Show lead details")
+    }
+    if (!expanded) return
     var editing by remember { mutableStateOf(false) }
     var newField by remember { mutableStateOf("") }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

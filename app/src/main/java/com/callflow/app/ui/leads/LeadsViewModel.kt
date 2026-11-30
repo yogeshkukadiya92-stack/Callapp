@@ -171,15 +171,13 @@ class LeadsViewModel @Inject constructor(private val repository: LeadRepository,
         val (invites, inviteError, options) = invitationData
         val prioritized = prioritize(source) + source.filter(Lead::doNotCall).sortedByDescending(Lead::updatedAt)
         val now = java.time.Instant.now()
-        val inTab = { lead: Lead -> filter.tab == LeadTab.ALL || lead.leadTab(now) == filter.tab }
-        val filtered = prioritized.asSequence()
-            .filter(inTab)
+        val matches = prioritized.asSequence()
             .filter { lead -> filter.statuses.isEmpty() || filter.statuses.any { matchesLeadStatus(lead, outcomes[lead.id], it) } }
             .filter { lead -> filter.tags.isEmpty() || lead.tags.any { tag -> filter.tags.any { it.equals(tag, true) } } }
             .filter { lead -> filter.fields.all { (key, value) -> value.isBlank() || lead.fieldValue(key)?.contains(value.trim(), ignoreCase = true) == true } }
             .filter { lead -> !filter.notContactedOnly || (callStats[lead.id]?.attempts ?: 0) == 0 }
             .filter { lead -> q.isBlank() || listOf(lead.name, lead.displayPhone, lead.company.orEmpty(), lead.city.orEmpty(), lead.campaignId.orEmpty(), lead.quality.orEmpty(), lead.score.toString()).any { it.contains(q, ignoreCase = true) } }
-            .filter { lead -> matchesLeadStatusDate(lead, outcomes[lead.id], filter.stage, filter.startDate, filter.endDate) }
+            .filter { lead -> lead.receivedInRange(filter.startDate, filter.endDate) }
             .filter { lead -> matchesLeadStatus(lead, outcomes[lead.id], filter.stage) }
             .filter { lead -> matchesIntroductionInvitation(lead.id, invites, filter.session, filter.confirmation) }
             .filter { filter.source == "ALL" || it.campaignId.equals(filter.source, true) }
@@ -190,6 +188,9 @@ class LeadsViewModel @Inject constructor(private val repository: LeadRepository,
             .filter { filter.duplicates == "ALL" || filter.duplicates == "UNIQUE" && it.duplicateCount <= 1 || filter.duplicates == "DUPLICATE" && it.duplicateCount > 1 }
             .filter { lead -> lead.matchesContactStatus(filter.contactStatus, callStats[lead.id], java.time.Instant.now()) }
             .toMutableList()
+        val tabCounts = matches.groupingBy { it.leadTab(now) }.eachCount()
+        val filtered = if (filter.tab == LeadTab.ALL) matches
+            else matches.filterTo(mutableListOf()) { it.leadTab(now) == filter.tab }
         when (filter.sort) {
             "NEWEST" -> filtered.sortByDescending(Lead::updatedAt)
             "OLDEST" -> filtered.sortBy(Lead::updatedAt)
@@ -207,7 +208,7 @@ class LeadsViewModel @Inject constructor(private val repository: LeadRepository,
         LeadsUiState(
             callStatusFilters = callFilters, latestCallOutcomes = outcomes,
             statusFilterCounts = (listOf("ALL", "NEW", "OLD") + source.map { it.stageId } + callFilters.map { it.first }).distinct().associateWith { selected ->
-                source.count { lead -> matchesLeadStatus(lead, outcomes[lead.id], selected) && matchesLeadStatusDate(lead, outcomes[lead.id], selected, filter.startDate, filter.endDate) }
+                source.count { lead -> matchesLeadStatus(lead, outcomes[lead.id], selected) && lead.receivedInRange(filter.startDate, filter.endDate) }
             },
             statusOptions = options, invitations = invites, selectedSession = filter.session, selectedConfirmation = filter.confirmation, invitationError = inviteError,
             confirmedCount = confirmedIntroductionLeadCount(filtered.map { it.id }, invites, options, filter.session),
@@ -216,7 +217,7 @@ class LeadsViewModel @Inject constructor(private val repository: LeadRepository,
             selectedScore = filter.score, selectedCallability = filter.callability, selectedDuplicates = filter.duplicates, selectedContactStatus = filter.contactStatus, selectedSort = filter.sort,
             sources = source.mapNotNull(Lead::campaignId).filter(String::isNotBlank).distinct().sorted(), qualities = source.mapNotNull(Lead::quality).filter(String::isNotBlank).distinct().sorted(),
             cities = source.mapNotNull(Lead::city).filter(String::isNotBlank).distinct().sorted(), activeFilterCount = activeCount, contactStats = callStats,
-            tab = filter.tab, dueCount = source.count { it.leadTab(now) == LeadTab.DUE }, scheduledCount = source.count { it.leadTab(now) == LeadTab.SCHEDULED }, allCount = source.size,
+            tab = filter.tab, dueCount = tabCounts[LeadTab.DUE] ?: 0, scheduledCount = tabCounts[LeadTab.SCHEDULED] ?: 0, allCount = matches.size,
             selectedStatuses = filter.statuses, selectedTags = filter.tags, allTags = source.flatMap(Lead::tags).filter(String::isNotBlank).distinctBy { it.lowercase() }.sortedBy { it.lowercase() },
             statusChoices = (source.map { it.stageId }.filter(String::isNotBlank).distinct().sorted().map { it to it.displayStageLabel() } + callFilters).distinctBy { it.first.uppercase() },
             fieldFilters = filter.fields, notContactedOnly = filter.notContactedOnly,
@@ -234,15 +235,15 @@ class LeadsViewModel @Inject constructor(private val repository: LeadRepository,
     fun setContactStatus(value: String) { filters.value = filters.value.copy(contactStatus = value) }
     fun setSort(value: String) { filters.value = filters.value.copy(sort = value) }
     fun setTodayDateFilter(today: LocalDate = LocalDate.now()) {
-        filters.value = filters.value.copy(startDate = today, endDate = today, dateMode = LeadDateMode.TODAY)
+        filters.value = filters.value.copy(tab = LeadTab.ALL, startDate = today, endDate = today, dateMode = LeadDateMode.TODAY)
     }
     fun setYesterdayDateFilter(today: LocalDate = LocalDate.now()) {
         val yesterday = today.minusDays(1)
-        filters.value = filters.value.copy(startDate = yesterday, endDate = yesterday, dateMode = LeadDateMode.YESTERDAY)
+        filters.value = filters.value.copy(tab = LeadTab.ALL, startDate = yesterday, endDate = yesterday, dateMode = LeadDateMode.YESTERDAY)
     }
     fun setCustomDateRange(startDate: LocalDate, endDate: LocalDate) {
         val (from, to) = normalizedDateRange(startDate, endDate)
-        filters.value = filters.value.copy(startDate = from, endDate = to, dateMode = LeadDateMode.CUSTOM)
+        filters.value = filters.value.copy(tab = LeadTab.ALL, startDate = from, endDate = to, dateMode = LeadDateMode.CUSTOM)
     }
     fun clearDateFilter() { filters.value = filters.value.copy(startDate = null, endDate = null, dateMode = LeadDateMode.NONE) }
     fun clearAllFilters() { filters.value = LeadFilters(tab = filters.value.tab) }
@@ -285,10 +286,7 @@ private fun Lead.matchesContactStatus(filter: String, stats: LeadCallStats?, now
 
 internal fun filterLeadsByDate(leads: List<Lead>, startDate: LocalDate?, endDate: LocalDate?, zoneId: ZoneId = ZoneId.systemDefault()): List<Lead> {
     if (startDate == null && endDate == null) return leads
-    return leads.filter { lead ->
-        val date = (lead.createdAt ?: lead.updatedAt).atZone(zoneId).toLocalDate()
-        (startDate == null || !date.isBefore(startDate)) && (endDate == null || !date.isAfter(endDate))
-    }
+    return leads.filter { it.receivedInRange(startDate, endDate, zoneId) }
 }
 
 internal fun normalizedDateRange(startDate: LocalDate, endDate: LocalDate): Pair<LocalDate, LocalDate> =

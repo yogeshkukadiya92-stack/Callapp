@@ -75,9 +75,7 @@ class OutboxSyncRepository @Inject constructor(
         val cursor = cursors.current()
         // A slow or failed download must not block uploads: pull and push are independent.
         try {
-            // Older installs retained the cursor when createdAt was added. Fetch the
-            // snapshot to recover dates even when those leads have not changed since.
-            deltaApplier.apply(api.changes(if (dao.hasLeadsMissingCreatedAt()) null else cursor))
+            downloadChanges(cursor)
             recovery.recover()
         } catch (error: Exception) { remember(error) }
         val subscriptionReadOnly = dao.appConfigurationValue("subscription_access")?.contains("\"mode\":\"READ_ONLY\"") == true
@@ -111,11 +109,21 @@ class OutboxSyncRepository @Inject constructor(
         // a large snapshot is not re-downloaded on every sync attempt.
         if (uploadedAny) {
             try {
-                if (dao.hasConflictsReadyForRefresh()) deltaApplier.apply(api.changes(null))
+                if (dao.hasConflictsReadyForRefresh()) downloadChanges(null)
             } catch (error: Exception) { remember(error) }
         }
         finish(firstError)
     }.onFailure { if (it is CancellationException) throw it }
+
+    private suspend fun downloadChanges(startCursor: String?) {
+        var cursor = startCursor
+        do {
+            val page = api.changes(cursor)
+            check(!page.hasMore || page.nextCursor != cursor) { "CRM sync cursor did not advance" }
+            deltaApplier.apply(page)
+            cursor = page.nextCursor
+        } while (page.hasMore)
+    }
 
     private suspend fun finish(error: Exception?) {
         if (error == null) healthStore.succeeded(clock.now().toEpochMilli())

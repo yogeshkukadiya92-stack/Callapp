@@ -94,13 +94,11 @@ fun PillChip(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, 
     modifier = modifier.height(36.dp),
 ) {
     Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (filterIcon) Box {
-            Icon(Icons.Outlined.FilterAlt, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
-            if (badge > 0) Box(Modifier.align(Alignment.TopEnd).size(13.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
-                Text(badge.toString(), color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelSmall.copy(fontSize = androidx.compose.ui.unit.TextUnit(8f, androidx.compose.ui.unit.TextUnitType.Sp)))
-            }
-        }
+        if (filterIcon) Icon(Icons.Outlined.FilterAlt, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
         Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        if (badge > 0) Box(Modifier.size(18.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
+            Text(badge.toString(), color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        }
         if (dropdown) Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(18.dp))
     }
 }

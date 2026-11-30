@@ -62,7 +62,7 @@ fun LoginScreen(viewModel: LoginViewModel = hiltViewModel(), workspaceViewModel:
     var passwordVisible by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     var showPasswordReset by rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 28.dp, vertical = 32.dp), verticalArrangement = Arrangement.Center) {
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 28.dp, vertical = 32.dp), verticalArrangement = Arrangement.Center) {
         Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(64.dp)) { Icon(Icons.Outlined.Call, "CallFlow", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(16.dp)) }
         Text("Welcome to CallFlow", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 18.dp))
         Text("Sign in to your business calling workspace", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
@@ -79,7 +79,7 @@ fun LoginScreen(viewModel: LoginViewModel = hiltViewModel(), workspaceViewModel:
         ) { Text("Forgot password?") }
         state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 10.dp)) }
         Spacer(Modifier.height(16.dp))
-        Button(onClick = viewModel::login, enabled = !state.loading, modifier = Modifier.fillMaxWidth().height(56.dp)) { if (state.loading) CircularProgressIndicator(modifier = Modifier.height(22.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary) else Text("SIGN IN") }
+        Button(onClick = viewModel::login, enabled = !state.loading, modifier = Modifier.fillMaxWidth().height(56.dp)) { if (state.loading) CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary) else Text("SIGN IN") }
         TextButton(onClick = { viewModel.password(""); showSignup = true }, enabled = !state.loading && !BuildConfig.USE_FAKE_BACKEND, modifier = Modifier.fillMaxWidth()) { Text("New here? Create your own workspace") }
         Text(
             if (BuildConfig.USE_FAKE_BACKEND) "Demo mode: use any email/mobile and password."
@@ -108,7 +108,7 @@ private fun PasswordResetDialog(identity: String, workspace: String, onDismiss: 
         onDismissRequest = onDismiss,
         title = { Text("Reset password") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Enter the mobile number or email for your $workspace account. Send a request to support; your administrator will verify your identity and help reset your password.")
                 OutlinedTextField(
                     value = account,

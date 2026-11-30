@@ -60,6 +60,8 @@ class CallNotificationManager @Inject constructor(@ApplicationContext private va
         }
         val contentPending = PendingIntent.getActivity(context, 101, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
+        // Caller ID supplements the native dialer; it must not launch MainActivity
+        // over Android's incoming Answer/Decline screen. Only an explicit tap opens the app.
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(com.callflow.app.R.drawable.ic_callflow)
             .setContentTitle(displayName)
@@ -67,7 +69,6 @@ class CallNotificationManager @Inject constructor(@ApplicationContext private va
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setContentIntent(contentPending)
-            .setFullScreenIntent(contentPending, true)
             .setDefaults(NotificationCompat.DEFAULT_VIBRATE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
@@ -100,7 +101,6 @@ class CallNotificationManager @Inject constructor(@ApplicationContext private va
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setContentIntent(contentPending)
-            .setFullScreenIntent(contentPending, false)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)

@@ -30,17 +30,6 @@ class LeadStatusFilterTest {
         assertTrue(matchesLeadStatus(lead, warm, "qualified"))
     }
 
-    @Test fun statusAndDateUseOutcomeTimeInLocalTimezoneWithInclusiveBounds() {
-        val date = LocalDate.parse("2026-10-23")
-        val zone = ZoneId.of("Asia/Kolkata")
-        val start = LeadCallOutcome(lead.id, "WARM", "Warm", Instant.parse("2026-10-22T18:30:00Z").toEpochMilli())
-        val end = start.copy(createdAt = Instant.parse("2026-10-23T18:29:59Z").toEpochMilli())
-        assertTrue(matchesLeadStatusDate(lead, start, CALL_STATUS_PREFIX + "WARM", date, date, zone))
-        assertTrue(matchesLeadStatusDate(lead, end, CALL_STATUS_PREFIX + "WARM", date, date, zone))
-        assertFalse(matchesLeadStatusDate(lead, end.copy(createdAt = end.createdAt + 1000), CALL_STATUS_PREFIX + "WARM", date, date, zone))
-        assertFalse(matchesLeadStatusDate(lead, start, "ALL", date, date, zone))
-    }
-
     @Test fun leadsWithoutCallHistoryCanUseAnExactStatusCode() {
         assertTrue(matchesLeadStatus(lead.copy(stageId = "warm"), null, CALL_STATUS_PREFIX + "WARM"))
         assertFalse(matchesLeadStatus(lead, null, CALL_STATUS_PREFIX + "WARM"))
@@ -49,13 +38,9 @@ class LeadStatusFilterTest {
     @Test fun assignedLeadsStayInTheirOriginalDateRangeAfterUpdates() {
         val date = LocalDate.parse("2026-08-20")
         val original = lead.copy(createdAt = Instant.parse("2026-08-19T18:30:00Z"))
-        val outcome = LeadCallOutcome(lead.id, "WARM", "Warm", lead.updatedAt.toEpochMilli())
         val zone = ZoneId.of("Asia/Kolkata")
-        for (status in listOf("ALL", "OLD", "qualified")) {
-            assertTrue(matchesLeadStatusDate(original, outcome, status, date, date, zone))
-            assertFalse(matchesLeadStatusDate(original, outcome, status, date.plusDays(1), date.plusDays(1), zone))
-        }
-        assertFalse(matchesLeadStatusDate(original, outcome, CALL_STATUS_PREFIX + "WARM", date, date, zone))
+        assertTrue(original.receivedInRange(date, date, zone))
+        assertFalse(original.receivedInRange(date.plusDays(1), date.plusDays(1), zone))
         assertEquals(listOf(original), filterLeadsByDate(listOf(original), date, date, zone))
     }
 }

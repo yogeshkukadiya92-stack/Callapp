@@ -135,7 +135,7 @@ fun CallListScreen(
         item { Text("${visible.size} calls", color = Slate, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) }
         if (visible.isEmpty()) item { Box(Modifier.fillMaxWidth().padding(40.dp), contentAlignment = Alignment.Center) { Text("No calls data available", color = Slate) } }
         grouped.forEach { (day, dayCalls) ->
-            if (day != null) item(key = "day-$day") {
+            if (day != null) item(key = "day-$day", contentType = "day") {
                 Text(when (day) { LocalDate.now() -> "Today"; LocalDate.now().minusDays(1) -> "Yesterday"; else -> day.format(dayLabel) }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
             items(dayCalls, key = { it.id }, contentType = { "call" }) { call ->

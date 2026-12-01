@@ -225,7 +225,9 @@ class LeadsViewModel @Inject constructor(private val repository: LeadRepository,
         )
     }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), LeadsUiState())
     fun setQuery(value: String) { query.value = value }
-    fun setFilter(value: String) { filters.value = filters.value.copy(stage = value) }
+    // Status counts ignore the Due/Scheduled tabs, so picking a status must show the full list;
+    // otherwise e.g. "New leads (5)" opens on Due, where leads without a follow-up never appear.
+    fun setFilter(value: String) { filters.value = filters.value.copy(stage = value, tab = if (value == "ALL") filters.value.tab else LeadTab.ALL) }
     fun setSource(value: String) { filters.value = filters.value.copy(source = value) }
     fun setQuality(value: String) { filters.value = filters.value.copy(quality = value) }
     fun setCity(value: String) { filters.value = filters.value.copy(city = value) }

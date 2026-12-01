@@ -39,6 +39,9 @@ interface CallFlowDao {
     @Query("SELECT * FROM leads ORDER BY COALESCE(nextFollowUpAt, 9223372036854775807), updatedAt DESC LIMIT :limit")
     fun observeCallingQueue(limit: Int = 50): Flow<List<LeadEntity>>
 
+    @Query("SELECT EXISTS(SELECT 1 FROM leads LIMIT 1)")
+    suspend fun hasAnyLeads(): Boolean
+
     @Query("SELECT * FROM leads ORDER BY updatedAt DESC")
     fun observeAllLeads(): Flow<List<LeadEntity>>
 

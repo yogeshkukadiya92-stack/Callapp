@@ -779,8 +779,8 @@ internal fun formatDuration(seconds: Long): String {
     val profilePhone = employeePhone?.ifBlank { null } ?: legacyPhone
     var confirmSignOut by remember { mutableStateOf(false) }
     if (confirmSignOut) ConfirmSignOutDialog(onDismiss = { confirmSignOut = false }, onConfirm = { confirmSignOut = false; onLogout() })
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item { Text("Menu", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item { Text("Menu", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 2.dp)) }
         item { PremiumCard(Modifier.fillMaxWidth().clickable(onClick = onProfile)) { Row(Modifier.padding(18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
             ProfileAvatar(profileName)
             Column(Modifier.weight(1f)) { Text(profileName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); Text(profilePhone ?: "Mobile number unavailable", color = Slate); Text("View profile", color = Indigo, style = MaterialTheme.typography.labelMedium) }

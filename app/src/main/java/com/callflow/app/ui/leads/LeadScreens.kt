@@ -4,6 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import android.widget.Toast
 import android.app.DatePickerDialog
 
@@ -70,6 +72,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -186,7 +189,18 @@ fun LeadsScreen(onLeadClick: (String) -> Unit, onCallLead: (String) -> Unit, vie
     if (addLeadOpen) AddLeadDialog(viewModel) { addLeadOpen = false }
     val sortOptions = listOf("PRIORITY" to "Priority", "NEWEST" to "Newest first", "OLDEST" to "Oldest first", "LAST_CONTACT" to "Last contacted", "SCORE_HIGH" to "Score: high to low", "NAME" to "First Name (A–Z)")
     if (sortSheetOpen) com.callflow.app.ui.redesign.RadioSheet("Sort By:", sortOptions, sortOptions.firstOrNull { it.first == state.selectedSort } ?: sortOptions.first(), { it.second }, { sortSheetOpen = false }, { viewModel.setSort(it.first); sortSheetOpen = false })
-    Box(Modifier.fillMaxSize()) {
+    val leadListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    // Hide the FAB while scrolling down so it never covers card details; it returns on scroll up or at the top.
+    var fabVisible by remember { mutableStateOf(true) }
+    val fabScroll = remember {
+        object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+            override fun onPreScroll(available: androidx.compose.ui.geometry.Offset, source: androidx.compose.ui.input.nestedscroll.NestedScrollSource): androidx.compose.ui.geometry.Offset {
+                if (available.y < -4f) fabVisible = false else if (available.y > 4f) fabVisible = true
+                return androidx.compose.ui.geometry.Offset.Zero
+            }
+        }
+    }
+    Box(Modifier.fillMaxSize().nestedScroll(fabScroll)) {
     Column(Modifier.fillMaxSize()) {
         com.callflow.app.ui.redesign.PageHeader("My Leads") {
             IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) viewModel.setQuery("") }) { Icon(Icons.Outlined.Search, "Search leads") }
@@ -230,7 +244,10 @@ fun LeadsScreen(onLeadClick: (String) -> Unit, onCallLead: (String) -> Unit, vie
                 androidx.compose.material3.TextButton(onClick = viewModel::refreshInvitations) { Text("RETRY") }
             }
         }
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 88.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val invitationsByLead = remember(state.invitations, state.selectedSession, state.selectedConfirmation) {
+            state.invitations.asSequence().filter { (state.selectedSession == "ALL" || it.sessionId == state.selectedSession) && (state.selectedConfirmation == "ALL" || it.status == state.selectedConfirmation) }.groupBy { it.leadId }
+        }
+        LazyColumn(Modifier.weight(1f), state = leadListState, contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 88.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (state.leads.isEmpty()) item {
                 val noAssignments = state.totalLeads == 0 && state.query.isBlank() &&
                     state.activeFilterCount == 0
@@ -248,11 +265,10 @@ fun LeadsScreen(onLeadClick: (String) -> Unit, onCallLead: (String) -> Unit, vie
             }
             val groupByDue = state.tab != LeadTab.ALL
             // One pass instead of filtering every invitation for every visible card.
-            val invitationsByLead = state.invitations.asSequence().filter { (state.selectedSession == "ALL" || it.sessionId == state.selectedSession) && (state.selectedConfirmation == "ALL" || it.status == state.selectedConfirmation) }.groupBy { it.leadId }
             var lastDay: LocalDate? = null
             state.leads.forEach { lead ->
             val day = lead.nextFollowUpAt?.atZone(ZoneId.systemDefault())?.toLocalDate()
-            if (groupByDue && day != null && day != lastDay) { lastDay = day; item(key = "day-$day") { Text(day.format(leadDateFormatter), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp)) } }
+            if (groupByDue && day != null && day != lastDay) { lastDay = day; item(key = "day-$day", contentType = "day") { Text(day.format(leadDateFormatter), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp)) } }
             item(key = lead.id, contentType = "lead") {
                 LeadRow(lead, state.contactStats[lead.id], invitationsByLead[lead.id].orEmpty(), state.statusOptions, { onLeadClick(lead.id) }, { onCallLead(lead.id) }, { viewModel.clearManualCallError(); externalCallLead = lead }, state.latestCallOutcomes[lead.id]?.name)
             }
@@ -260,8 +276,15 @@ fun LeadsScreen(onLeadClick: (String) -> Unit, onCallLead: (String) -> Unit, vie
             if (state.matchingLeadCount > state.leads.size) item { Text("Showing ${state.leads.size} of ${state.matchingLeadCount}. Refine your search to see specific leads.", color = Slate, modifier = Modifier.padding(12.dp)) }
         }
     }
-    androidx.compose.material3.FloatingActionButton(onClick = { addLeadOpen = true }, shape = CircleShape, containerColor = MaterialTheme.colorScheme.primary, modifier = Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(18.dp)) {
-        Icon(Icons.Outlined.Add, "Add lead", tint = MaterialTheme.colorScheme.onPrimary)
+    androidx.compose.animation.AnimatedVisibility(
+        visible = fabVisible || !leadListState.canScrollBackward,
+        enter = androidx.compose.animation.scaleIn() + androidx.compose.animation.fadeIn(),
+        exit = androidx.compose.animation.scaleOut() + androidx.compose.animation.fadeOut(),
+        modifier = Modifier.align(androidx.compose.ui.Alignment.BottomEnd).padding(18.dp),
+    ) {
+        androidx.compose.material3.FloatingActionButton(onClick = { addLeadOpen = true }, shape = CircleShape, containerColor = MaterialTheme.colorScheme.primary) {
+            Icon(Icons.Outlined.Add, "Add lead", tint = MaterialTheme.colorScheme.onPrimary)
+        }
     }
     }
 }
@@ -283,7 +306,7 @@ private fun LeadRow(
     val context = LocalContext.current
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
     val dateFormat = remember { DateTimeFormatter.ofPattern("dd MMM yyyy").withZone(ZoneId.systemDefault()) }
-    val status = invitations.map { invite -> statusOptions.find { it.id == invite.status }?.label ?: invite.status.replace('_', ' ') }.distinct().joinToString(" · ").ifBlank { lead.stageId.displayStage() }
+    val status = remember(invitations, statusOptions, lead.stageId) { invitations.map { invite -> statusOptions.find { it.id == invite.status }?.label ?: invite.status.replace('_', ' ') }.distinct().joinToString(" · ").ifBlank { lead.stageId.displayStage() } }
     PremiumCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth().clickable(onClick = onClick).semantics { contentDescription = "View lead ${lead.name}" }, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
@@ -291,7 +314,7 @@ private fun LeadRow(
                     Box(contentAlignment = androidx.compose.ui.Alignment.Center) { Text(lead.name.trim().firstOrNull()?.uppercase() ?: "?", style = MaterialTheme.typography.titleMedium, color = secondary) }
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(lead.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(lead.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { Icon(Icons.Outlined.Call, null, Modifier.size(16.dp), tint = secondary); Text(lead.displayPhone, style = MaterialTheme.typography.bodyMedium, color = secondary) }
                 }
                 lead.serverId?.takeIf { it.all(Char::isDigit) && it.length <= 10 }?.let { Text("#$it", style = MaterialTheme.typography.labelMedium, color = secondary) }
@@ -307,10 +330,9 @@ private fun LeadRow(
                     Text("Reminder at", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                     Text(lead.nextFollowUpAt?.let { leadContactTime(it) } ?: "No reminder", color = secondary, style = MaterialTheme.typography.bodySmall)
                 }
-                Box(Modifier.width(1.dp).height(104.dp)) { Surface(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.fillMaxSize()) {} }
+                Box(Modifier.width(1.dp).height(84.dp)) { Surface(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.fillMaxSize()) {} }
                 Column(Modifier.weight(1.25f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     LeadCardFact("Attempts", (stats?.attempts ?: 0).toString())
-                    LeadCardFact("Assigned on", "—")
                     LeadCardFact("Created on", lead.createdAt?.let(dateFormat::format) ?: "—")
                     LeadCardFact("Modified on", dateFormat.format(lead.updatedAt))
                 }
@@ -323,7 +345,10 @@ private fun LeadRow(
             else if (lead.duplicateCount > 1) Text("POSSIBLE DUPLICATE · ${lead.duplicateCount}", color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.labelMedium)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text(stats?.lastContactedAt?.let { "Last call ${leadContactTime(it)}" } ?: "No call has been made by you", modifier = Modifier.fillMaxWidth(), textAlign = androidx.compose.ui.text.style.TextAlign.Center, style = MaterialTheme.typography.bodySmall, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic, color = secondary)
-            Text(if (showAdditionalInfo) "Hide additional info ▴" else "Additional Info ▾", modifier = Modifier.fillMaxWidth().clickable { showAdditionalInfo = !showAdditionalInfo }.padding(vertical = 6.dp), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth().clickable { showAdditionalInfo = !showAdditionalInfo }.padding(vertical = 4.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text(if (showAdditionalInfo) "Hide additional info" else "Additional info", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Icon(if (showAdditionalInfo) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown, null, Modifier.size(20.dp), tint = secondary)
+            }
             if (showAdditionalInfo) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LeadAdditionalInfo("Company", lead.company)

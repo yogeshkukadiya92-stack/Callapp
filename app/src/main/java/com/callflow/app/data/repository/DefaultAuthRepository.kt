@@ -51,12 +51,14 @@ class DefaultAuthRepository @Inject constructor(
         owners.dataLock.withLock {
         if (!BuildConfig.USE_FAKE_BACKEND) {
             val owner = owners.key(stored, identity)
-            if (owners.current() != owner) dao.clearAccountData()
+            val sameAccount = owners.current() == owner
+            if (!sameAccount) dao.clearAccountData()
             owners.set(owner)
             serverBackup.login(owner)
             dao.retryInterruptedSyncEvents()
-            // A reinstall/new login must pull full server history, including old notes.
-            cursors.clear()
+            // A new account or empty cache (reinstall) must pull full server history, including old notes.
+            // The same account signing back in keeps its local data, so a delta sync from the saved cursor is enough.
+            if (!sameAccount || !dao.hasAnyLeads()) cursors.clear()
         }
         store.save(stored)
         }
@@ -75,8 +77,7 @@ class DefaultAuthRepository @Inject constructor(
     }
     override suspend fun logout() {
         if (!BuildConfig.USE_FAKE_BACKEND) runCatching { api.logout() }
-        // Keep offline work for this account; a different account is cleared at login.
-        cursors.clear()
+        // Keep offline work and the sync cursor for this account; a different account is cleared at login.
         owners.dataLock.withLock { store.clear() }
     }
     override suspend fun refreshDeviceStatus(): Result<Unit> = runCatching {
